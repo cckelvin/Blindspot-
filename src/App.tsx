@@ -107,7 +107,7 @@ export default function App() {
         setAuthUser(res.user);
         if (res.token) {
           setAuthToken(res.token);
-          client.connect(res.token);
+          client.connect(res.token, res.user.user_id);
         }
       })
       .catch(() => {
@@ -125,7 +125,7 @@ export default function App() {
   const handleAuthenticated = (token: string, user: UserProfile) => {
     setAuthToken(token);
     setAuthUser(user);
-    netClientRef.current?.connect(token);
+    netClientRef.current?.connect(token, user.user_id);
   };
 
   const handleSignOut = () => {

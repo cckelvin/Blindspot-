@@ -657,9 +657,15 @@ export class StrikeSixEngine {
   }
 
   private resetPlayerToSpawn() {
-    this.playerPos.set(this.arena.playerSpawn.x, 0, this.arena.playerSpawn.z);
+    if (this.onlineRoomCode && this.onlineTeam === 'bravo' && this.arena.spawnPoints.bravo.length > 0) {
+      const sp = this.arena.spawnPoints.bravo[0];
+      this.playerPos.set(sp.x, 0, sp.z);
+      this.playerYaw = 0;
+    } else {
+      this.playerPos.set(this.arena.playerSpawn.x, 0, this.arena.playerSpawn.z);
+      this.playerYaw = this.arena.playerSpawn.yaw;
+    }
     this.playerVel.set(0, 0, 0);
-    this.playerYaw = this.arena.playerSpawn.yaw;
     this.playerPitch = 0;
     this.playerOnGround = true;
     this.playerAlive = true;
@@ -796,8 +802,9 @@ export class StrikeSixEngine {
         this.mapId,
         this.maxAniso,
       );
-      this.spawnSquadEntities();
     }
+    // Always re-spawn 2-team NPC squads when entering an online room (disables SP 10-team on highway)
+    this.spawnSquadEntities();
     this.mode = room.mode;
     this.roundNumber = 1;
     this.alphaRounds = 0;
@@ -832,6 +839,7 @@ export class StrikeSixEngine {
 
   public leaveOnlineMatch() {
     this.detachOnlineSession();
+    this.spawnSquadEntities();
     this.returnToTitle();
   }
 
@@ -1661,11 +1669,23 @@ export class StrikeSixEngine {
       this.touchFiring = false;
       this.weaponRig.root.visible = false;
       this.stats.deaths += 1;
+      const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+      const foeTeam: Team = myTeam === 'alpha' ? 'bravo' : 'alpha';
       if (this.mode === 'tdm') {
         this.squadScores[attackerSquadId] = (this.squadScores[attackerSquadId] ?? 0) + 1;
-        this.bravoScore = Math.max(this.bravoScore, this.squadScores[attackerSquadId]);
+        if (foeTeam === 'alpha') this.alphaScore += 1;
+        else this.bravoScore = Math.max(this.bravoScore, this.squadScores[attackerSquadId]);
       }
-      this.pushKillFeed(attackerName, 'bravo', 'You', 'alpha', 'Rifle', false, attackerColor, '#38bdf8');
+      this.pushKillFeed(
+        attackerName,
+        foeTeam,
+        'You',
+        myTeam,
+        'Rifle',
+        false,
+        attackerColor,
+        myTeam === 'alpha' ? '#38bdf8' : '#ef4444',
+      );
       this.checkRoundOutcome();
     }
   }
@@ -1813,7 +1833,8 @@ export class StrikeSixEngine {
       });
     }
 
-    this.audio.playRoundEnd(winner === 'alpha');
+    const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+    this.audio.playRoundEnd(winner === myTeam);
     this.emitHud(true);
   }
 
@@ -2159,7 +2180,9 @@ export class StrikeSixEngine {
         }
       }
 
-      if (npc.squadId !== 0 && this.playerAlive && this.phase === 'playing') {
+      const playerIsEnemy = this.onlineRoomCode ? npc.team !== this.onlineTeam : npc.squadId !== 0;
+
+      if (playerIsEnemy && this.playerAlive && this.phase === 'playing') {
         const dx = this.playerPos.x - npc.pos.x;
         const dz = this.playerPos.z - npc.pos.z;
         const d = Math.hypot(dx, dz);
@@ -2466,10 +2489,11 @@ export class StrikeSixEngine {
           return;
         }
       }
-      // Spectate a surviving Alpha squadmate smoothly
+      // Spectate a surviving squadmate smoothly
+      const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
       let target = this.spectateTargetId ? this.npcById.get(this.spectateTargetId) : null;
-      if (!target || !target.alive || target.team !== 'alpha') {
-        target = this.npcs.find((n) => n.team === 'alpha' && n.alive) || null;
+      if (!target || !target.alive || target.team !== myTeam) {
+        target = this.npcs.find((n) => n.team === myTeam && n.alive) || null;
         this.spectateTargetId = target ? target.id : null;
       }
       if (target) {
@@ -2893,7 +2917,11 @@ export class StrikeSixEngine {
     if (this.playerAlive) {
       const dx = this.playerPos.x - cz.x;
       const dz = this.playerPos.z - cz.z;
-      if (dx * dx + dz * dz <= rSq) alphaCount++;
+      if (dx * dx + dz * dz <= rSq) {
+        const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+        if (myTeam === 'alpha') alphaCount++;
+        else bravoCount++;
+      }
     }
 
     const diffCount = alphaCount - bravoCount;

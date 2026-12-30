@@ -27,6 +27,8 @@ import {
   toPublicProfile,
 } from './server/db.ts';
 import { attachMultiplayerServer, listPublicRooms } from './server/multiplayer.ts';
+import { listActivePublicRtcRooms } from './server/rtcRooms.ts';
+import rtcHandler from './api/rtc.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,15 +49,27 @@ async function bootstrap() {
     });
   });
 
-  // Public list of active multiplayer rooms (merges live WS rooms + Turso online_rooms)
+  // Public list of active multiplayer rooms (merges live WS rooms + Turso RTC rooms)
   app.get('/api/rooms', async (_req, res) => {
     const live = listPublicRooms();
     const seen = new Set(live.map((r) => r.code));
-    const dbRooms = await listDbOnlineRooms();
-    for (const r of dbRooms) {
-      if (!seen.has(r.code)) live.push(r);
+    try {
+      const dbRooms = await listActivePublicRtcRooms();
+      for (const r of dbRooms) {
+        if (!seen.has(r.code)) live.push(r);
+      }
+    } catch {
+      const dbRooms = await listDbOnlineRooms();
+      for (const r of dbRooms) {
+        if (!seen.has(r.code)) live.push(r);
+      }
     }
     res.json({ rooms: live });
+  });
+
+  // Unified WebRTC signaling & room state endpoint (mirrors Vercel serverless /api/rtc)
+  app.all('/api/rtc', (req, res) => {
+    void rtcHandler(req, res);
   });
 
   app.post('/api/auth/logout', (req, res) => {

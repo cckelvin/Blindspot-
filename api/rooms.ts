@@ -12,6 +12,7 @@ import {
   upsertOnlineRoom,
   type DbOnlineRoom,
 } from '../server/db.ts';
+import { listActivePublicRtcRooms } from '../server/rtcRooms.ts';
 import { readJsonBody, sendJson, type ServerlessRequest, type ServerlessResponse } from './_http.ts';
 
 const VALID_MAPS = new Set<DbOnlineRoom['mapId']>(['highway', 'harbor', 'arctic']);
@@ -31,8 +32,13 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       sendJson(res, 200, { rooms: [] });
       return;
     }
-    const rooms = await listDbOnlineRooms();
-    sendJson(res, 200, { rooms });
+    try {
+      const rooms = await listActivePublicRtcRooms();
+      sendJson(res, 200, { rooms });
+    } catch {
+      const rooms = await listDbOnlineRooms();
+      sendJson(res, 200, { rooms });
+    }
     return;
   }
 

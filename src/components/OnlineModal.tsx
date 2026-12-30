@@ -8,6 +8,7 @@ import {
   apiLogin,
   apiRegister,
   type NetRoomState,
+  type PeerLinkState,
   type PublicRoomSummary,
   type RecentMatchRecord,
   type StrikeSixNetClient,
@@ -71,16 +72,19 @@ export function OnlineModal({
   const [alphaNameInput, setAlphaNameInput] = useState('Alpha');
   const [bravoNameInput, setBravoNameInput] = useState('Bravo');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [peerStates, setPeerStates] = useState<Record<string, PeerLinkState>>({});
   const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setRoomMap(defaultMapId);
     setRoomMode(defaultMode);
+    setPeerStates(netClient.getPeerStates());
     void apiHealth()
       .then((h) => setTursoReady(h.tursoConfigured))
       .catch(() => setTursoReady(false));
-  }, [open, defaultMapId, defaultMode]);
+  }, [open, defaultMapId, defaultMode, netClient]);
 
   useEffect(() => {
     if (!open || !token || tab !== 'account') return;
@@ -128,8 +132,20 @@ export function OnlineModal({
     return netClient.onEvent((ev) => {
       if (ev.type === 'error' || ev.type === 'auth:error') {
         setLobbyError(ev.message);
-      } else if (ev.type === 'room:joined' || ev.type === 'room:state' || ev.type === 'player:joined' || ev.type === 'player:left') {
+        setRoomBusy(false);
+      } else if (ev.type === 'rtc:peers') {
+        setPeerStates(ev.peerStates);
+      } else if (
+        ev.type === 'room:joined' ||
+        ev.type === 'room:state' ||
+        ev.type === 'player:joined' ||
+        ev.type === 'player:left' ||
+        ev.type === 'match:started' ||
+        ev.type === 'room:left'
+      ) {
         setLobbyError(null);
+        setRoomBusy(false);
+        setPeerStates(netClient.getPeerStates());
       }
     });
   }, [open, netClient]);
@@ -184,11 +200,13 @@ export function OnlineModal({
 
   const handleQuickMatch = () => {
     setLobbyError(null);
+    setRoomBusy(true);
     netClient.send({ type: 'room:quick', mapId: roomMap, mode: roomMode });
   };
 
   const handleCreateRoom = () => {
     setLobbyError(null);
+    setRoomBusy(true);
     netClient.send({
       type: 'room:create',
       mapId: roomMap,
@@ -206,10 +224,12 @@ export function OnlineModal({
       return;
     }
     setLobbyError(null);
+    setRoomBusy(true);
     netClient.send({ type: 'room:join', code: target });
   };
 
   const handleLeaveRoom = () => {
+    setRoomBusy(false);
     netClient.send({ type: 'room:leave' });
     onRoomChange(null);
   };
@@ -236,10 +256,13 @@ export function OnlineModal({
   };
 
   const handleStartMatch = () => {
+    setRoomBusy(true);
     netClient.send({ type: 'match:start' });
   };
 
   const isHost = Boolean(room && user && room.hostUserId === user.user_id);
+  const remotePeers = room?.players.filter((p) => !user || p.userId !== user.user_id) ?? [];
+  const p2pConnectedCount = remotePeers.filter((p) => peerStates[p.userId] === 'p2p').length;
   const alphaPlayers = room?.players.filter((p) => p.team === 'alpha') ?? [];
   const bravoPlayers = room?.players.filter((p) => p.team === 'bravo') ?? [];
   const targetPerTeam = Math.max(3, Math.min(6, Math.max(alphaPlayers.length, bravoPlayers.length)));
@@ -563,17 +586,19 @@ export function OnlineModal({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={roomBusy}
                   onClick={handleQuickMatch}
-                  className="flex-1 min-w-[130px] py-2.5 rounded bg-[#e5a93c] text-[#171410] font-semibold text-sm hover:bg-[#f0b94f] cursor-pointer"
+                  className="flex-1 min-w-[130px] py-2.5 rounded bg-[#e5a93c] text-[#171410] font-semibold text-sm hover:bg-[#f0b94f] disabled:opacity-50 cursor-pointer"
                 >
-                  Quick Match
+                  {roomBusy ? 'Connecting...' : 'Quick Match'}
                 </button>
                 <button
                   type="button"
+                  disabled={roomBusy}
                   onClick={handleCreateRoom}
-                  className="flex-1 min-w-[130px] py-2.5 rounded bg-[#38bdf8] text-[#0c1a24] font-semibold text-sm hover:bg-[#7dd3fc] cursor-pointer"
+                  className="flex-1 min-w-[130px] py-2.5 rounded bg-[#38bdf8] text-[#0c1a24] font-semibold text-sm hover:bg-[#7dd3fc] disabled:opacity-50 cursor-pointer"
                 >
-                  Create Public Room
+                  {roomBusy ? 'Creating...' : 'Create Public Room'}
                 </button>
               </div>
 
@@ -588,8 +613,9 @@ export function OnlineModal({
                 />
                 <button
                   type="button"
+                  disabled={roomBusy}
                   onClick={() => handleJoinRoom()}
-                  className="px-4 py-2 rounded bg-white/12 text-xs font-semibold text-[#f7f3ea] hover:bg-white/20 cursor-pointer whitespace-nowrap"
+                  className="px-4 py-2 rounded bg-white/12 text-xs font-semibold text-[#f7f3ea] hover:bg-white/20 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   Join Code
                 </button>
@@ -663,6 +689,11 @@ export function OnlineModal({
                 <div className="text-right text-xs font-mono text-[#cfc7b8]">
                   <div>{MAP_CONFIGS[room.mapId].label}</div>
                   <div className="text-[#e5a93c]">{MODE_CONFIGS[room.mode].label}</div>
+                  <div className="text-[10px] text-[#7dd3fc]">
+                    {remotePeers.length === 0
+                      ? 'WebRTC ready — share code to invite'
+                      : `WebRTC P2P: ${p2pConnectedCount}/${remotePeers.length} direct`}
+                  </div>
                 </div>
               </div>
 
@@ -725,11 +756,30 @@ export function OnlineModal({
                       </button>
                     )}
                   </div>
-                  {alphaPlayers.map((p) => (
-                    <div key={p.userId} className="text-xs text-[#f7f3ea] truncate">
-                      {p.username} {p.userId === room.hostUserId ? '★' : ''}
-                    </div>
-                  ))}
+                  {alphaPlayers.map((p) => {
+                    const isSelf = Boolean(user && p.userId === user.user_id);
+                    const link = !isSelf ? peerStates[p.userId] : undefined;
+                    return (
+                      <div key={p.userId} className="flex items-center justify-between gap-2 text-xs text-[#f7f3ea]">
+                        <span className="truncate">
+                          {p.username} {p.userId === room.hostUserId ? '★' : ''}
+                        </span>
+                        {!isSelf && link && (
+                          <span
+                            className={`text-[10px] font-mono shrink-0 ${
+                              link === 'p2p'
+                                ? 'text-[#4ade80]'
+                                : link === 'connecting'
+                                  ? 'text-[#7dd3fc]'
+                                  : 'text-[#e5a93c]'
+                            }`}
+                          >
+                            {link === 'p2p' ? 'P2P' : link === 'connecting' ? 'Linking' : 'Relay'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                   {alphaNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
                       +{alphaNpcFill} NPC fill (min 3v3)
@@ -750,11 +800,30 @@ export function OnlineModal({
                       </button>
                     )}
                   </div>
-                  {bravoPlayers.map((p) => (
-                    <div key={p.userId} className="text-xs text-[#f7f3ea] truncate">
-                      {p.username} {p.userId === room.hostUserId ? '★' : ''}
-                    </div>
-                  ))}
+                  {bravoPlayers.map((p) => {
+                    const isSelf = Boolean(user && p.userId === user.user_id);
+                    const link = !isSelf ? peerStates[p.userId] : undefined;
+                    return (
+                      <div key={p.userId} className="flex items-center justify-between gap-2 text-xs text-[#f7f3ea]">
+                        <span className="truncate">
+                          {p.username} {p.userId === room.hostUserId ? '★' : ''}
+                        </span>
+                        {!isSelf && link && (
+                          <span
+                            className={`text-[10px] font-mono shrink-0 ${
+                              link === 'p2p'
+                                ? 'text-[#4ade80]'
+                                : link === 'connecting'
+                                  ? 'text-[#7dd3fc]'
+                                  : 'text-[#e5a93c]'
+                            }`}
+                          >
+                            {link === 'p2p' ? 'P2P' : link === 'connecting' ? 'Linking' : 'Relay'}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                   {bravoNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
                       +{bravoNpcFill} NPC fill (min 3v3)
@@ -763,12 +832,19 @@ export function OnlineModal({
                 </div>
               </div>
 
+              {lobbyError && (
+                <div className="px-3 py-2 rounded bg-[#ef4444]/15 border border-[#ef4444]/40 text-xs text-[#fca5a5]">
+                  {lobbyError}
+                </div>
+              )}
+
               <div className="flex items-center gap-2 pt-1">
                 {isHost ? (
                   <button
                     type="button"
+                    disabled={roomBusy}
                     onClick={handleStartMatch}
-                    className="flex-1 py-2.5 rounded bg-[#e5a93c] text-[#171410] font-semibold text-sm hover:bg-[#f0b94f] cursor-pointer"
+                    className="flex-1 py-2.5 rounded bg-[#e5a93c] text-[#171410] font-semibold text-sm hover:bg-[#f0b94f] disabled:opacity-50 cursor-pointer"
                   >
                     {room.status === 'playing' ? 'Restart Match' : 'Start Online Match'}
                   </button>
