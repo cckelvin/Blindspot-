@@ -1,0 +1,6 @@
+{
+  "name": "Strike 6",
+  "description": "First-person tactical shooter featuring 6 vs 6 AI squads in a sunlit desert outpost arena.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

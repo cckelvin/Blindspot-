@@ -1,0 +1,2158 @@
+import * as THREE from 'three';
+import { buildArena, type ArenaData } from './arena';
+import { TacticalAudio } from './audio';
+import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import {
+  createTroopVisual,
+  loadTroopTemplate,
+  type LoadedTroopTemplate,
+  type NpcTacticalState,
+  type TroopVisual,
+} from './troops';
+import {
+  ARENA_HALF_L,
+  ARENA_HALF_W,
+  DIFFICULTY_CONFIGS,
+  MATCH_TARGET_ROUNDS,
+  ROUND_DURATION_SECONDS,
+  SQUAD_SIZE,
+  WEAPONS,
+  WEAPON_ORDER,
+  type Difficulty,
+  type GamePhase,
+  type HudSnapshot,
+  type KillFeedItem,
+  type MatchStats,
+  type ObstacleBox,
+  type RoundSummary,
+  type SquadOrder,
+  type Team,
+  type WeaponAmmoState,
+  type WeaponId,
+} from './types';
+import { createWeaponViewRig, type WeaponViewRig } from './weapons';
+
+interface NpcEntity {
+  id: string;
+  name: string;
+  team: Team;
+  role: 'scout' | 'flank' | 'support';
+  visual: TroopVisual;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  crouching: boolean;
+  weaponId: WeaponId;
+  mag: number;
+  reloadTimer: number;
+  fireCooldown: number;
+  reactionTimer: number;
+  strafeDir: number;
+  strafeTimer: number;
+  targetPos: THREE.Vector3;
+  targetTimer: number;
+  lastSeenEnemyPos: THREE.Vector3 | null;
+  lastDamagedByPlayer: number;
+  spottedTimer: number; // shows on radar briefly when firing/spotted
+  homeSpawn: { x: number; z: number; role: 'scout' | 'flank' | 'support' };
+  slotIndex: number;
+  state: NpcTacticalState;
+  stateTimer: number;
+  coverPos: THREE.Vector3 | null;
+  coverNormalX: number;
+  coverNormalZ: number;
+  inCover: boolean;
+  lastTurnRate: number;
+}
+
+interface TracerEffect {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+}
+
+interface ParticleEffect {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  gravity: number;
+}
+
+const PLAYER_EYE_STAND = 1.66;
+const PLAYER_EYE_CROUCH = 1.12;
+const PLAYER_RADIUS = 0.44;
+const NPC_RADIUS = 0.42;
+
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+function segmentBlockedByBox(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  box: ObstacleBox,
+): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  let tmin = 0;
+  let tmax = 1;
+
+  if (Math.abs(dx) < 1e-6) {
+    if (ax < box.minX || ax > box.maxX) return false;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (box.minX - ax) * inv;
+    let t2 = (box.maxX - ax) * inv;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  }
+
+  if (Math.abs(dy) < 1e-6) {
+    if (ay < box.minY || ay > box.maxY) return false;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (box.minY - ay) * inv;
+    let t2 = (box.maxY - ay) * inv;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  }
+
+  if (Math.abs(dz) < 1e-6) {
+    if (az < box.minZ || az > box.maxZ) return false;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (box.minZ - az) * inv;
+    let t2 = (box.maxZ - az) * inv;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return false;
+  }
+
+  return tmin >= 0 && tmin <= 1;
+}
+
+function resolveCircleObstacles(
+  pos: THREE.Vector3,
+  radius: number,
+  obstacles: ObstacleBox[],
+) {
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    if (o.maxY < 0.35) continue;
+    const closestX = Math.max(o.minX, Math.min(pos.x, o.maxX));
+    const closestZ = Math.max(o.minZ, Math.min(pos.z, o.maxZ));
+    const dx = pos.x - closestX;
+    const dz = pos.z - closestZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < radius * radius) {
+      if (distSq > 1e-6) {
+        const dist = Math.sqrt(distSq);
+        const push = radius - dist;
+        pos.x += (dx / dist) * push;
+        pos.z += (dz / dist) * push;
+      } else {
+        // Inside box: push along shallowest axis
+        const penLeft = Math.abs(pos.x - o.minX);
+        const penRight = Math.abs(o.maxX - pos.x);
+        const penTop = Math.abs(pos.z - o.minZ);
+        const penBottom = Math.abs(o.maxZ - pos.z);
+        const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+        if (minPen === penLeft) pos.x = o.minX - radius;
+        else if (minPen === penRight) pos.x = o.maxX + radius;
+        else if (minPen === penTop) pos.z = o.minZ - radius;
+        else pos.z = o.maxZ + radius;
+      }
+    }
+  }
+  pos.x = THREE.MathUtils.clamp(pos.x, -ARENA_HALF_W + radius + 0.5, ARENA_HALF_W - radius - 0.5);
+  pos.z = THREE.MathUtils.clamp(pos.z, -ARENA_HALF_L + radius + 0.5, ARENA_HALF_L - radius - 0.5);
+}
+
+export class StrikeSixEngine {
+  private mountEl: HTMLElement;
+  private radarCanvas: HTMLCanvasElement | null = null;
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private textures: ProceduralTextureSet;
+  private arena: ArenaData;
+  private weaponRig: WeaponViewRig;
+  private audio = new TacticalAudio();
+  private isSoftwareGl: boolean;
+  private frameId = 0;
+  private disposed = false;
+  private lastTime = 0;
+  private elapsed = 0;
+  private hudEmitAccum = 0;
+  private contextLost = false;
+
+  private raycaster = new THREE.Raycaster();
+  private troopTemplate: LoadedTroopTemplate | null = null;
+  private npcs: NpcEntity[] = [];
+  private npcHitboxes: THREE.Object3D[] = [];
+  private npcById = new Map<string, NpcEntity>();
+  private modelLoaded = false;
+  private modelError: string | null = null;
+
+  // VFX Pools
+  private tracers: TracerEffect[] = [];
+  private particles: ParticleEffect[] = [];
+  private tracerGeo = new THREE.CylinderGeometry(0.016, 0.016, 1, 5);
+  private particleGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+
+  // Game State
+  private phase: GamePhase = 'title';
+  private difficulty: Difficulty = 'standard';
+  private roundNumber = 1;
+  private alphaRounds = 0;
+  private bravoRounds = 0;
+  private timeRemaining = ROUND_DURATION_SECONDS;
+  private squadOrder: SquadOrder = 'advance';
+  private killFeed: KillFeedItem[] = [];
+  private nextKillId = 1;
+  private roundSummary: RoundSummary | null = null;
+  private playerElimsThisRound = 0;
+
+  private stats: MatchStats = this.createEmptyStats();
+
+  // Player State
+  private playerPos = new THREE.Vector3(0, 0, 37);
+  private playerVel = new THREE.Vector3();
+  private playerYaw = 0;
+  private playerPitch = 0;
+  private playerOnGround = true;
+  private playerAlive = true;
+  private hp = 100;
+  private maxHp = 100;
+  private armor = 50;
+  private maxArmor = 50;
+  private weaponId: WeaponId = 'carbine';
+  private ammo: Record<WeaponId, WeaponAmmoState> = this.createFullAmmo();
+  private fireCooldown = 0;
+  private reloading = false;
+  private reloadTimer = 0;
+  private recoilKickPitch = 0;
+  private recoilKickYaw = 0;
+  private ads = false;
+  private firingHeld = false;
+  private pointerLocked = false;
+  private dragLooking = false;
+  private lastDragX = 0;
+  private lastDragY = 0;
+  private hitmarkerSeq = 0;
+  private hitmarkerHeadshot = false;
+  private hitmarkerKill = false;
+  private damageSeq = 0;
+  private damageAngle = 0;
+  private spectateTargetId: string | null = null;
+  private keys = new Set<string>();
+  private resizeObserver: ResizeObserver | null = null;
+
+  // Mobile / Touch Virtual Controls State
+  private touchMoveX = 0; // -1..1 (left/right)
+  private touchMoveY = 0; // -1..1 (back/forward)
+  private touchFiring = false;
+  private touchAds = false;
+  private touchCrouch = false;
+  private touchJumpQueued = false;
+  private invertY = false;
+
+  // Squad Formation Anchors (each 6-unit squad advances together in tactical formation)
+  private squadAnchors: Record<Team, THREE.Vector3> = {
+    alpha: new THREE.Vector3(0, 0, 22),
+    bravo: new THREE.Vector3(0, 0, -22),
+  };
+  private formationTimer = 0;
+
+  constructor(mountEl: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
+    this.mountEl = mountEl;
+    this.onHudUpdate = onHudUpdate;
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    this.scene = new THREE.Scene();
+    const width = Math.max(1, mountEl.clientWidth);
+    const height = Math.max(1, mountEl.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(75, width / height, 0.08, 360);
+    this.scene.add(this.camera);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    mountEl.appendChild(this.renderer.domElement);
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createProceduralTextures(maxAniso);
+    this.arena = buildArena(this.scene, this.renderer, this.textures, this.isSoftwareGl);
+    this.weaponRig = createWeaponViewRig(this.camera, this.textures);
+    this.weaponRig.root.visible = false;
+
+    this.initVfxPools();
+    this.bindEvents();
+    this.resetPlayerToSpawn();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.loadSquads();
+    this.lastTime = performance.now();
+    this.scheduleNextFrame();
+    this.emitHud(true);
+  }
+
+  private createEmptyStats(): MatchStats {
+    return {
+      eliminations: 0,
+      headshots: 0,
+      assists: 0,
+      damageDealt: 0,
+      shotsFired: 0,
+      shotsHit: 0,
+      roundsWon: 0,
+      roundsLost: 0,
+      deaths: 0,
+    };
+  }
+
+  private createFullAmmo(): Record<WeaponId, WeaponAmmoState> {
+    return {
+      carbine: { mag: WEAPONS.carbine.magSize, reserve: WEAPONS.carbine.reserveMax },
+      shotgun: { mag: WEAPONS.shotgun.magSize, reserve: WEAPONS.shotgun.reserveMax },
+      marksman: { mag: WEAPONS.marksman.magSize, reserve: WEAPONS.marksman.reserveMax },
+    };
+  }
+
+  public setRadarCanvas(canvas: HTMLCanvasElement | null) {
+    this.radarCanvas = canvas;
+  }
+
+  private async loadSquads() {
+    const tpl = await loadTroopTemplate('/models/Troop.glb');
+    if (this.disposed) return;
+    this.troopTemplate = tpl;
+    this.modelLoaded = true;
+    this.modelError = tpl.isFallback ? 'Loaded tactical fallback rigs' : null;
+    this.spawnSquadEntities();
+    this.emitHud(true);
+  }
+
+  private spawnSquadEntities() {
+    // Clear existing NPCs if re-spawning
+    for (const npc of this.npcs) {
+      this.scene.remove(npc.visual.root);
+    }
+    this.npcs = [];
+    this.npcHitboxes = [];
+    this.npcById.clear();
+
+    if (!this.troopTemplate) return;
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+
+    const teams: Team[] = ['alpha', 'bravo'];
+    for (const team of teams) {
+      const spawns = this.arena.spawnPoints[team];
+      for (let i = 0; i < SQUAD_SIZE; i++) {
+        const sp = spawns[i];
+        const id = `${team}_${i + 1}`;
+        const label = team === 'alpha' ? `Alpha-${i + 1}` : `Bravo-${i + 1}`;
+        const visual = createTroopVisual(
+          this.troopTemplate,
+          team,
+          id,
+          this.textures,
+          this.isSoftwareGl,
+        );
+        const maxHp = team === 'alpha' ? diff.allyHp : diff.enemyHp;
+        const wId: WeaponId =
+          sp.role === 'support' ? 'marksman' : sp.role === 'scout' && i % 2 === 0 ? 'shotgun' : 'carbine';
+
+        const entity: NpcEntity = {
+          id,
+          name: label,
+          team,
+          role: sp.role,
+          visual,
+          pos: new THREE.Vector3(sp.x, 0, sp.z),
+          vel: new THREE.Vector3(),
+          yaw: team === 'alpha' ? Math.PI : 0, // Alpha looks -Z (north), Bravo looks +Z (south)
+          hp: maxHp,
+          maxHp,
+          alive: true,
+          crouching: false,
+          weaponId: wId,
+          mag: WEAPONS[wId].magSize,
+          reloadTimer: 0,
+          fireCooldown: 0.4 + Math.random() * 0.6,
+          reactionTimer: 0,
+          strafeDir: Math.random() > 0.5 ? 1 : -1,
+          strafeTimer: 1 + Math.random() * 2,
+          targetPos: new THREE.Vector3(sp.x, 0, sp.z),
+          targetTimer: 0,
+          lastSeenEnemyPos: null,
+          lastDamagedByPlayer: -999,
+          spottedTimer: 0,
+          homeSpawn: sp,
+          slotIndex: i,
+          state: 'formation',
+          stateTimer: 0.4 + Math.random() * 0.8,
+          coverPos: null,
+          coverNormalX: 0,
+          coverNormalZ: team === 'alpha' ? -1 : 1,
+          inCover: false,
+          lastTurnRate: 0,
+        };
+
+        visual.root.position.copy(entity.pos);
+        visual.bodyPivot.rotation.y = entity.yaw;
+        this.scene.add(visual.root);
+        this.npcs.push(entity);
+        this.npcById.set(id, entity);
+        this.npcHitboxes.push(visual.headHitbox, visual.bodyHitbox);
+      }
+    }
+  }
+
+  private resetRoundEntities() {
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    for (const npc of this.npcs) {
+      const sp = npc.homeSpawn;
+      npc.pos.set(sp.x, 0, sp.z);
+      npc.vel.set(0, 0, 0);
+      npc.yaw = npc.team === 'alpha' ? Math.PI : 0;
+      npc.maxHp = npc.team === 'alpha' ? diff.allyHp : diff.enemyHp;
+      npc.hp = npc.maxHp;
+      npc.alive = true;
+      npc.crouching = false;
+      npc.mag = WEAPONS[npc.weaponId].magSize;
+      npc.reloadTimer = 0;
+      npc.fireCooldown = 0.5 + Math.random() * 0.5;
+      npc.reactionTimer = 0;
+      npc.targetPos.set(sp.x, 0, sp.z);
+      npc.targetTimer = 0.2 + Math.random() * 0.6;
+      npc.lastSeenEnemyPos = null;
+      npc.lastDamagedByPlayer = -999;
+      npc.spottedTimer = 0;
+      npc.state = 'formation';
+      npc.stateTimer = 0.2 + Math.random() * 0.6;
+      npc.coverPos = null;
+      npc.inCover = false;
+      npc.lastTurnRate = 0;
+      npc.visual.deathProgress = 0;
+      npc.visual.bodyPivot.rotation.set(0, npc.yaw, 0);
+      npc.visual.bodyPivot.position.set(0, 0, 0);
+      npc.visual.root.position.copy(npc.pos);
+      npc.visual.setHpRatio(1, false);
+    }
+    this.squadAnchors.alpha.set(0, 0, 22);
+    this.squadAnchors.bravo.set(0, 0, -22);
+    this.formationTimer = 0;
+
+    this.resetPlayerToSpawn();
+    this.timeRemaining = ROUND_DURATION_SECONDS;
+    this.playerElimsThisRound = 0;
+    this.roundSummary = null;
+    this.spectateTargetId = null;
+  }
+
+  private resetPlayerToSpawn() {
+    this.playerPos.set(this.arena.playerSpawn.x, 0, this.arena.playerSpawn.z);
+    this.playerVel.set(0, 0, 0);
+    this.playerYaw = this.arena.playerSpawn.yaw;
+    this.playerPitch = 0;
+    this.playerOnGround = true;
+    this.playerAlive = true;
+    this.hp = this.maxHp;
+    this.armor = this.maxArmor;
+    this.ammo = this.createFullAmmo();
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.fireCooldown = 0;
+    this.ads = false;
+    this.firingHeld = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchFiring = false;
+    this.touchAds = false;
+    this.touchCrouch = false;
+    this.touchJumpQueued = false;
+    this.recoilKickPitch = 0;
+    this.recoilKickYaw = 0;
+    this.weaponRig.setActiveWeapon(this.weaponId);
+  }
+
+  private initVfxPools() {
+    for (let i = 0; i < 40; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffdf8c,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.tracerGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.tracers.push({ mesh, mat, life: 0, maxLife: 0.14 });
+    }
+
+    for (let i = 0; i < 90; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xd8c3a5,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.particles.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.45, gravity: 9.8 });
+    }
+  }
+
+  private spawnTracer(from: THREE.Vector3, to: THREE.Vector3, colorHex = 0xffdd88, duration = 0.11) {
+    const slot = this.tracers.find((t) => t.life <= 0);
+    if (!slot) return;
+    _v1.subVectors(to, from);
+    const len = Math.max(0.2, _v1.length());
+    slot.mesh.position.copy(from).addScaledVector(_v1, 0.5);
+    slot.mesh.scale.set(1, len, 1);
+    _v1.normalize();
+    _quat.setFromUnitVectors(_up, _v1);
+    slot.mesh.quaternion.copy(_quat);
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = 0.85;
+    slot.mesh.visible = true;
+    slot.life = duration;
+    slot.maxLife = duration;
+  }
+
+  private spawnBurst(point: THREE.Vector3, colorHex: number, count: number, speed = 4.2) {
+    let spawned = 0;
+    for (let i = 0; i < this.particles.length && spawned < count; i++) {
+      const p = this.particles[i];
+      if (p.life > 0) continue;
+      p.mesh.position.copy(point);
+      p.vel.set(
+        (Math.random() - 0.5) * speed * 1.4,
+        1.2 + Math.random() * speed,
+        (Math.random() - 0.5) * speed * 1.4,
+      );
+      const s = 0.55 + Math.random() * 0.9;
+      p.mesh.scale.setScalar(s);
+      p.mat.color.setHex(colorHex);
+      p.mat.opacity = 0.95;
+      p.mesh.visible = true;
+      p.life = 0.25 + Math.random() * 0.35;
+      p.maxLife = p.life;
+      p.gravity = colorHex === 0xd2b890 ? 5.5 : 10.5;
+      spawned++;
+    }
+  }
+
+  // === Public Actions ===
+  public startMatch(difficulty?: Difficulty) {
+    this.audio.unlock();
+    if (difficulty) this.difficulty = difficulty;
+    this.roundNumber = 1;
+    this.alphaRounds = 0;
+    this.bravoRounds = 0;
+    this.killFeed = [];
+    this.stats = this.createEmptyStats();
+    this.squadOrder = 'advance';
+    this.resetRoundEntities();
+    this.phase = 'playing';
+    this.weaponRig.root.visible = true;
+    this.requestPointerLock();
+    this.emitHud(true);
+  }
+
+  public nextRound() {
+    this.audio.unlock();
+    if (this.phase === 'matchEnd') {
+      this.startMatch(this.difficulty);
+      return;
+    }
+    this.roundNumber += 1;
+    this.resetRoundEntities();
+    this.phase = 'playing';
+    this.weaponRig.root.visible = true;
+    this.requestPointerLock();
+    this.emitHud(true);
+  }
+
+  public resumeGame() {
+    this.audio.unlock();
+    if (this.phase !== 'paused') return;
+    this.phase = 'playing';
+    this.weaponRig.root.visible = this.playerAlive;
+    this.requestPointerLock();
+    this.emitHud(true);
+  }
+
+  public pauseGame() {
+    if (this.phase !== 'playing') return;
+    this.phase = 'paused';
+    this.firingHeld = false;
+    this.touchFiring = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAds = false;
+    this.ads = false;
+    this.keys.clear();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+    this.emitHud(true);
+  }
+
+  public returnToTitle() {
+    this.phase = 'title';
+    this.firingHeld = false;
+    this.touchFiring = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAds = false;
+    this.touchCrouch = false;
+    this.ads = false;
+    this.keys.clear();
+    this.weaponRig.root.visible = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+    this.resetRoundEntities();
+    this.emitHud(true);
+  }
+
+  public setDifficulty(diff: Difficulty) {
+    this.difficulty = diff;
+    if (this.phase === 'title') {
+      this.resetRoundEntities();
+    }
+    this.emitHud(true);
+  }
+
+  public selectWeapon(id: WeaponId) {
+    if (this.weaponId === id || !this.playerAlive) return;
+    this.weaponId = id;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.ads = false;
+    this.weaponRig.setActiveWeapon(id);
+    this.audio.playReloadClick('start');
+    this.emitHud(true);
+  }
+
+  public setSquadOrder(order: SquadOrder) {
+    this.squadOrder = order;
+    this.audio.playOrderChime();
+    for (const npc of this.npcs) {
+      if (npc.team === 'alpha' && npc.alive) {
+        npc.targetTimer = 0; // immediately re-evaluate waypoint
+      }
+    }
+    this.emitHud(true);
+  }
+
+  public toggleMute() {
+    this.audio.unlock();
+    this.audio.toggleMute();
+    this.emitHud(true);
+  }
+
+  // === Mobile / Touch Control API ===
+  public setTouchMove(x: number, y: number) {
+    this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
+  }
+
+  public addTouchAimDelta(dx: number, dy: number) {
+    if (this.phase !== 'playing' || !this.playerAlive) return;
+    const sens = this.ads ? 0.0034 : 0.0056;
+    const ySign = this.invertY ? -1 : 1;
+    this.playerYaw -= dx * sens;
+    this.playerPitch = THREE.MathUtils.clamp(
+      this.playerPitch - dy * sens * ySign,
+      -1.32,
+      1.32,
+    );
+  }
+
+  public setTouchFiring(active: boolean) {
+    this.audio.unlock();
+    this.touchFiring = active;
+    if (active && this.phase === 'playing' && this.playerAlive) {
+      this.tryPlayerShoot();
+    }
+  }
+
+  public setTouchAds(active: boolean) {
+    this.audio.unlock();
+    this.touchAds = active;
+    this.ads = active;
+    this.emitHud(true);
+  }
+
+  public setTouchCrouch(active: boolean) {
+    this.touchCrouch = active;
+    this.emitHud(true);
+  }
+
+  public triggerTouchJump() {
+    this.audio.unlock();
+    this.touchJumpQueued = true;
+  }
+
+  public triggerTouchReload() {
+    this.audio.unlock();
+    this.startReload();
+  }
+
+  public toggleInvertY() {
+    this.invertY = !this.invertY;
+    this.emitHud(true);
+  }
+
+  public skipSpectateRound() {
+    if (this.phase !== 'playing' || this.playerAlive) return;
+    // Fast-resolve remaining round based on surviving troop counts
+    const alphaAlive = this.countAlive('alpha');
+    const bravoAlive = this.countAlive('bravo');
+    const winner: Team = alphaAlive >= bravoAlive ? 'alpha' : 'bravo';
+    this.endRound(winner, 'Round resolved');
+  }
+
+  public requestPointerLock() {
+    try {
+      if (this.renderer.domElement.requestPointerLock) {
+        this.renderer.domElement.requestPointerLock();
+      }
+    } catch {
+      // Fallback click-drag aiming remains active
+    }
+  }
+
+  // === Event Binding ===
+  private onResize = () => {
+    const w = Math.max(1, this.mountEl.clientWidth);
+    const h = Math.max(1, this.mountEl.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+    }
+    this.keys.add(e.code);
+
+    if (e.code === 'KeyM') {
+      this.toggleMute();
+      return;
+    }
+
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (this.phase === 'playing') {
+        this.pauseGame();
+      } else if (this.phase === 'paused') {
+        this.resumeGame();
+      }
+      return;
+    }
+
+    if (this.phase !== 'playing') return;
+
+    if (e.code === 'Digit1') this.selectWeapon('carbine');
+    else if (e.code === 'Digit2') this.selectWeapon('shotgun');
+    else if (e.code === 'Digit3') this.selectWeapon('marksman');
+    else if (e.code === 'KeyR') this.startReload();
+    else if (e.code === 'KeyZ') this.setSquadOrder('advance');
+    else if (e.code === 'KeyX') this.setSquadOrder('hold');
+    else if (e.code === 'KeyC') this.setSquadOrder('regroup');
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    if (this.phase !== 'playing') return;
+    const sens = this.ads ? 0.00125 : 0.0022;
+    const ySign = this.invertY ? -1 : 1;
+    if (this.pointerLocked) {
+      this.playerYaw -= e.movementX * sens;
+      this.playerPitch = THREE.MathUtils.clamp(
+        this.playerPitch - e.movementY * sens * ySign,
+        -1.32,
+        1.32,
+      );
+    } else if (this.dragLooking) {
+      const dx = e.clientX - this.lastDragX;
+      const dy = e.clientY - this.lastDragY;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+      this.playerYaw -= dx * sens * 1.4;
+      this.playerPitch = THREE.MathUtils.clamp(this.playerPitch - dy * sens * 1.4 * ySign, -1.32, 1.32);
+    }
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (this.phase !== 'playing') return;
+    if (e.target !== this.renderer.domElement) return;
+    this.audio.unlock();
+
+    if (!this.pointerLocked) {
+      this.requestPointerLock();
+      this.dragLooking = true;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+    }
+
+    if (e.button === 0) {
+      this.firingHeld = true;
+      if (this.playerAlive) {
+        this.tryPlayerShoot();
+      }
+    } else if (e.button === 2) {
+      this.ads = true;
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) {
+      this.firingHeld = false;
+      this.dragLooking = false;
+    } else if (e.button === 2) {
+      this.ads = false;
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (this.phase !== 'playing' || !this.playerAlive) return;
+    const idx = WEAPON_ORDER.indexOf(this.weaponId);
+    const next = (idx + (e.deltaY > 0 ? 1 : -1) + WEAPON_ORDER.length) % WEAPON_ORDER.length;
+    this.selectWeapon(WEAPON_ORDER[next]);
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.phase === 'playing') {
+      e.preventDefault();
+    }
+  };
+
+  private onPointerLockChange = () => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    this.emitHud(true);
+  };
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+
+  private onContextRestored = () => {
+    this.contextLost = false;
+  };
+
+  private bindEvents() {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('wheel', this.onWheel, { passive: true });
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener('mousedown', this.onMouseDown);
+    canvas.addEventListener('contextmenu', this.onContextMenu);
+    canvas.addEventListener('webglcontextlost', this.onContextLost);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(this.onResize);
+      this.resizeObserver.observe(this.mountEl);
+    }
+  }
+
+  // === Player Actions ===
+  private startReload() {
+    if (!this.playerAlive || this.reloading) return;
+    const spec = WEAPONS[this.weaponId];
+    const st = this.ammo[this.weaponId];
+    if (st.mag >= spec.magSize || st.reserve <= 0) return;
+    this.reloading = true;
+    this.reloadTimer = spec.reloadTime;
+    this.ads = false;
+    this.audio.playReloadClick('start');
+    this.emitHud(true);
+  }
+
+  private tryPlayerShoot() {
+    if (!this.playerAlive || this.reloading || this.fireCooldown > 0) return;
+    const spec = WEAPONS[this.weaponId];
+    const st = this.ammo[this.weaponId];
+    if (st.mag <= 0) {
+      this.startReload();
+      return;
+    }
+
+    st.mag -= 1;
+    this.fireCooldown = 1 / spec.fireRate;
+    this.stats.shotsFired += 1;
+    this.weaponRig.triggerShot(this.weaponId);
+    this.audio.playGunshot(this.weaponId, 0.92, 0);
+
+    // Recoil kick
+    this.recoilKickPitch += spec.recoilPitch * (this.ads ? 0.68 : 1);
+    this.recoilKickYaw += (Math.random() - 0.5) * 2 * spec.recoilYaw * (this.ads ? 0.55 : 1);
+
+    const speedRatio = Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 8);
+    const spread = (this.ads ? spec.spreadAds : spec.spreadHip) * (1 + speedRatio * (spec.moveSpreadMult - 1));
+
+    const muzzlePos = this.weaponRig.getMuzzleWorldPosition(_v2);
+    let anyHit = false;
+    let anyHeadshot = false;
+    let anyKill = false;
+
+    for (let p = 0; p < spec.pellets; p++) {
+      const sx = (Math.random() - 0.5) * spread * 2;
+      const sy = (Math.random() - 0.5) * spread * 2;
+      this.raycaster.setFromCamera(new THREE.Vector2(sx, sy), this.camera);
+      this.raycaster.far = spec.range;
+
+      // Intersect enemy hitboxes & world geometry
+      const enemyHits = this.raycaster.intersectObjects(this.npcHitboxes, false);
+      const worldHits = this.raycaster.intersectObjects(this.arena.raycastMeshes, false);
+      const closestWorld = worldHits.length > 0 ? worldHits[0] : null;
+
+      let chosenNpcHit: THREE.Intersection | null = null;
+      for (const h of enemyHits) {
+        if (h.object.userData.team !== 'bravo') continue;
+        const npc = this.npcById.get(h.object.userData.npcId);
+        if (!npc || !npc.alive) continue;
+        if (closestWorld && h.distance > closestWorld.distance) break;
+        chosenNpcHit = h;
+        break;
+      }
+
+      if (chosenNpcHit) {
+        const npc = this.npcById.get(chosenNpcHit.object.userData.npcId)!;
+        const isHead = chosenNpcHit.object.userData.zone === 'head';
+        const dmg = Math.round(spec.damage * (isHead ? spec.headshotMult : 1));
+        this.spawnTracer(muzzlePos, chosenNpcHit.point, isHead ? 0xffc84a : 0xffe49c, 0.11);
+        this.spawnBurst(chosenNpcHit.point, isHead ? 0xf59e0b : 0xd93830, isHead ? 10 : 6, 4.5);
+        anyHit = true;
+        if (isHead) anyHeadshot = true;
+        const killed = this.damageNpc(npc, dmg, 'You', 'alpha', spec.shortName, isHead, true);
+        if (killed) anyKill = true;
+      } else if (closestWorld) {
+        this.spawnTracer(muzzlePos, closestWorld.point, 0xffe49c, 0.1);
+        this.spawnBurst(closestWorld.point, 0xd2b890, 5, 3.2);
+      } else {
+        _v3.copy(this.raycaster.ray.origin).addScaledVector(this.raycaster.ray.direction, 80);
+        this.spawnTracer(muzzlePos, _v3, 0xffe49c, 0.09);
+      }
+    }
+
+    if (anyHit) {
+      this.stats.shotsHit += 1;
+      this.hitmarkerSeq += 1;
+      this.hitmarkerHeadshot = anyHeadshot;
+      this.hitmarkerKill = anyKill;
+      this.audio.playHitMarker(anyHeadshot, anyKill);
+    }
+
+    if (st.mag === 0 && st.reserve > 0) {
+      this.startReload();
+    }
+  }
+
+  private damageNpc(
+    npc: NpcEntity,
+    dmg: number,
+    attackerName: string,
+    attackerTeam: Team,
+    weaponName: string,
+    headshot: boolean,
+    byPlayer: boolean,
+  ): boolean {
+    if (!npc.alive) return false;
+    npc.hp = Math.max(0, npc.hp - dmg);
+    npc.spottedTimer = 3.5;
+    npc.visual.triggerHitFlash();
+    if (byPlayer) {
+      this.stats.damageDealt += dmg;
+      npc.lastDamagedByPlayer = this.elapsed;
+    }
+
+    npc.visual.setHpRatio(npc.hp / npc.maxHp, npc.hp < npc.maxHp);
+
+    if (npc.hp <= 0) {
+      npc.alive = false;
+      npc.visual.setHpRatio(0, false);
+      this.spawnBurst(npc.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), 0xb08b60, 10, 3.6);
+
+      if (byPlayer) {
+        this.stats.eliminations += 1;
+        this.playerElimsThisRound += 1;
+        if (headshot) this.stats.headshots += 1;
+      } else if (this.elapsed - npc.lastDamagedByPlayer < 5 && npc.team === 'bravo') {
+        this.stats.assists += 1;
+      }
+
+      this.pushKillFeed(attackerName, attackerTeam, npc.name, npc.team, weaponName, headshot);
+      this.checkRoundOutcome();
+      return true;
+    }
+    return false;
+  }
+
+  private damagePlayer(dmg: number, attackerPos: THREE.Vector3, attackerName: string) {
+    if (!this.playerAlive || this.phase !== 'playing') return;
+    // Directional damage indicator angle relative to player facing
+    const dx = attackerPos.x - this.playerPos.x;
+    const dz = attackerPos.z - this.playerPos.z;
+    const angleToAttacker = Math.atan2(-dx, -dz);
+    this.damageAngle = angleToAttacker - this.playerYaw;
+    this.damageSeq += 1;
+
+    // Armor absorbs 45% until depleted
+    let remaining = dmg;
+    if (this.armor > 0) {
+      const absorbed = Math.min(this.armor, remaining * 0.45);
+      this.armor = Math.max(0, this.armor - absorbed);
+      remaining -= absorbed;
+    }
+    this.hp = Math.max(0, this.hp - remaining);
+    this.audio.playDamageTaken();
+
+    if (this.hp <= 0) {
+      this.playerAlive = false;
+      this.ads = false;
+      this.firingHeld = false;
+      this.weaponRig.root.visible = false;
+      this.stats.deaths += 1;
+      this.pushKillFeed(attackerName, 'bravo', 'You', 'alpha', 'Rifle', false);
+      this.checkRoundOutcome();
+    }
+  }
+
+  private pushKillFeed(
+    killer: string,
+    killerTeam: Team,
+    victim: string,
+    victimTeam: Team,
+    weapon: string,
+    headshot: boolean,
+  ) {
+    this.killFeed.unshift({
+      id: this.nextKillId++,
+      killer,
+      killerTeam,
+      victim,
+      victimTeam,
+      weapon,
+      headshot,
+      timestamp: this.elapsed,
+    });
+    if (this.killFeed.length > 4) {
+      this.killFeed.length = 4;
+    }
+    this.emitHud(true);
+  }
+
+  private countAlive(team: Team): number {
+    let n = 0;
+    for (const npc of this.npcs) {
+      if (npc.team === team && npc.alive) n++;
+    }
+    return n;
+  }
+
+  private checkRoundOutcome() {
+    if (this.phase !== 'playing') return;
+    const alphaAlive = this.countAlive('alpha');
+    const bravoAlive = this.countAlive('bravo');
+
+    if (bravoAlive === 0) {
+      this.endRound('alpha', 'Bravo squad eliminated');
+    } else if (alphaAlive === 0 && !this.playerAlive) {
+      this.endRound('bravo', 'Alpha squad eliminated');
+    }
+  }
+
+  private endRound(winner: Team, reason: string) {
+    if (this.phase !== 'playing') return;
+    if (winner === 'alpha') {
+      this.alphaRounds += 1;
+      this.stats.roundsWon += 1;
+    } else {
+      this.bravoRounds += 1;
+      this.stats.roundsLost += 1;
+    }
+
+    const matchOver =
+      this.alphaRounds >= MATCH_TARGET_ROUNDS || this.bravoRounds >= MATCH_TARGET_ROUNDS;
+
+    this.roundSummary = {
+      winner,
+      reason,
+      roundNumber: this.roundNumber,
+      alphaAlive: this.countAlive('alpha'),
+      bravoAlive: this.countAlive('bravo'),
+      playerElimsThisRound: this.playerElimsThisRound,
+      matchOver,
+    };
+
+    this.phase = matchOver ? 'matchEnd' : 'roundEnd';
+    this.firingHeld = false;
+    this.touchFiring = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAds = false;
+    this.touchCrouch = false;
+    this.ads = false;
+    this.keys.clear();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+    this.audio.playRoundEnd(winner === 'alpha');
+    this.emitHud(true);
+  }
+
+  // === AI Helpers ===
+  private hasLineOfSight(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+  ): boolean {
+    const obs = this.arena.obstacles;
+    for (let i = 0; i < obs.length; i++) {
+      const o = obs[i];
+      if (!o.blocksSight) continue;
+      if (segmentBlockedByBox(ax, ay, az, bx, by, bz, o)) return false;
+    }
+    return true;
+  }
+
+  // === Tactical 6x6 Formation + Real Obstacle Cover + Whisker Steering AI ===
+  private getFormationOffset(slotIndex: number, team: Team): { x: number; z: number } {
+    // 6-troop tactical Wedge / Echelon formation:
+    // Forward scouts (slots 1, 4), flank wingmen (slots 0, 5), overwatch rear (slots 2, 3)
+    const dir = team === 'alpha' ? -1 : 1;
+    switch (slotIndex) {
+      case 0: return { x: -13.5, z: -2.5 * dir };
+      case 1: return { x: -6.2, z: 3.4 * dir };
+      case 2: return { x: -2.6, z: -4.2 * dir };
+      case 3: return { x: 2.6, z: -4.2 * dir };
+      case 4: return { x: 6.2, z: 3.4 * dir };
+      default: return { x: 13.5, z: -2.5 * dir };
+    }
+  }
+
+  private updateSquadAnchors(dt: number) {
+    this.formationTimer -= dt;
+    if (this.formationTimer <= 0) {
+      this.formationTimer = 1.6;
+      // Alpha anchor tracks squad order (Advance -> center/north, Hold -> home half, Regroup -> player)
+      if (this.squadOrder === 'regroup' && this.playerAlive) {
+        this.squadAnchors.alpha.set(
+          THREE.MathUtils.clamp(this.playerPos.x * 0.75, -14, 14),
+          0,
+          THREE.MathUtils.clamp(this.playerPos.z - 2, -16, 26),
+        );
+      } else if (this.squadOrder === 'hold') {
+        this.squadAnchors.alpha.set(Math.sin(this.elapsed * 0.14) * 5, 0, 14);
+      } else {
+        // Coordinated advance pushing slowly toward opposing centroid
+        const osc = Math.sin(this.elapsed * 0.18) * 6;
+        this.squadAnchors.alpha.set(osc, 0, 2.5);
+      }
+
+      // Bravo anchor sweeps dynamically to flank and contest center
+      const bOsc = Math.cos(this.elapsed * 0.17) * 7.5;
+      this.squadAnchors.bravo.set(bOsc, 0, -3.5);
+    }
+  }
+
+  private findBestCoverPosition(npc: NpcEntity, threatX: number, threatZ: number): THREE.Vector3 | null {
+    let bestScore = Infinity;
+    let bestX = 0;
+    let bestZ = 0;
+    let bestNx = 0;
+    let bestNz = 0;
+    let found = false;
+
+    const obs = this.arena.obstacles;
+    for (let i = 0; i < obs.length; i++) {
+      const o = obs[i];
+      if (o.id.startsWith('bound_') || o.maxY < 1.0) continue;
+      const cx = (o.minX + o.maxX) * 0.5;
+      const cz = (o.minZ + o.maxZ) * 0.5;
+      const dToNpc = Math.hypot(cx - npc.pos.x, cz - npc.pos.z);
+      if (dToNpc > 18) continue;
+
+      // Vector from threat through obstacle center -> sheltered side behind obstacle
+      let ax = cx - threatX;
+      let az = cz - threatZ;
+      const alen = Math.hypot(ax, az);
+      if (alen < 0.5) continue;
+      ax /= alen;
+      az /= alen;
+
+      // Pick the obstacle face most aligned with shelter direction
+      const halfW = (o.maxX - o.minX) * 0.5 + 0.92;
+      const halfD = (o.maxZ - o.minZ) * 0.5 + 0.92;
+      let sx = cx;
+      let sz = cz;
+      let nx = 0;
+      let nz = 0;
+      if (Math.abs(az) >= Math.abs(ax)) {
+        const s = az >= 0 ? 1 : -1;
+        sz = cz + s * halfD;
+        sx = cx + THREE.MathUtils.clamp((npc.pos.x - cx) * 0.5, -halfW * 0.4, halfW * 0.4);
+        nz = s;
+      } else {
+        const s = ax >= 0 ? 1 : -1;
+        sx = cx + s * halfW;
+        sz = cz + THREE.MathUtils.clamp((npc.pos.z - cz) * 0.5, -halfD * 0.4, halfD * 0.4);
+        nx = s;
+      }
+
+      if (Math.abs(sx) > ARENA_HALF_W - 2.2 || Math.abs(sz) > ARENA_HALF_L - 2.2) continue;
+
+      // Penalize spots already occupied by another living teammate
+      let crowdPenalty = 0;
+      for (let j = 0; j < this.npcs.length; j++) {
+        const other = this.npcs[j];
+        if (other === npc || !other.alive) continue;
+        if (Math.hypot(other.pos.x - sx, other.pos.z - sz) < 2.1) {
+          crowdPenalty += 12;
+        }
+      }
+
+      // Bonus if threat line-of-sight is actually blocked at crouching height
+      const sheltered = !this.hasLineOfSight(sx, 1.0, sz, threatX, 1.3, threatZ);
+      const score = dToNpc + crowdPenalty - (sheltered ? 6.5 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = sx;
+        bestZ = sz;
+        bestNx = nx;
+        bestNz = nz;
+        found = true;
+      }
+    }
+
+    if (!found) return null;
+    npc.coverNormalX = bestNx;
+    npc.coverNormalZ = bestNz;
+    return new THREE.Vector3(bestX, 0, bestZ);
+  }
+
+  private steerAroundObstacles(
+    npc: NpcEntity,
+    dirX: number,
+    dirZ: number,
+  ): { x: number; z: number } {
+    const obs = this.arena.obstacles;
+    const lookDist = 2.4;
+    const baseBlocked = (dx: number, dz: number) => {
+      const tx = npc.pos.x + dx * lookDist;
+      const tz = npc.pos.z + dz * lookDist;
+      for (let i = 0; i < obs.length; i++) {
+        const o = obs[i];
+        if (o.maxY < 0.35) continue;
+        if (tx > o.minX - 0.55 && tx < o.maxX + 0.55 && tz > o.minZ - 0.55 && tz < o.maxZ + 0.55) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!baseBlocked(dirX, dirZ)) return { x: dirX, z: dirZ };
+
+    const angles = [0.55, -0.55, 1.05, -1.05, 1.55, -1.55];
+    for (let i = 0; i < angles.length; i++) {
+      const c = Math.cos(angles[i]);
+      const s = Math.sin(angles[i]);
+      const rx = dirX * c - dirZ * s;
+      const rz = dirX * s + dirZ * c;
+      if (!baseBlocked(rx, rz)) return { x: rx, z: rz };
+    }
+    return { x: dirX, z: dirZ };
+  }
+
+  private pickTacticalDestination(npc: NpcEntity, threatX: number, threatZ: number) {
+    // 1. Alpha Regroup order pulls entire 6-unit squad tightly around player in formation
+    if (npc.team === 'alpha' && this.squadOrder === 'regroup' && this.playerAlive) {
+      const offset = this.getFormationOffset(npc.slotIndex, 'alpha');
+      npc.targetPos.set(
+        THREE.MathUtils.clamp(this.playerPos.x + offset.x * 0.42, -30, 30),
+        0,
+        THREE.MathUtils.clamp(this.playerPos.z + offset.z * 0.42 + 1.5, -36, 38),
+      );
+      npc.state = 'regroup';
+      npc.stateTimer = 1.6 + Math.random() * 0.9;
+      npc.coverPos = null;
+      return;
+    }
+
+    // 2. When wounded, reloading, or holding order -> actively find physical ObstacleBox cover
+    const wantCover =
+      npc.reloadTimer > 0 ||
+      npc.hp < npc.maxHp * 0.58 ||
+      (npc.team === 'alpha' && this.squadOrder === 'hold') ||
+      Math.random() < 0.48;
+
+    if (wantCover) {
+      const cover = this.findBestCoverPosition(npc, threatX, threatZ);
+      if (cover) {
+        npc.coverPos = cover;
+        npc.targetPos.copy(cover);
+        npc.state = 'movingToCover';
+        npc.stateTimer = 2.6 + Math.random() * 1.4;
+        return;
+      }
+    }
+
+    // 3. Otherwise advance cleanly inside the squad's 6-slot tactical formation
+    const anchor = this.squadAnchors[npc.team];
+    const off = this.getFormationOffset(npc.slotIndex, npc.team);
+    npc.targetPos.set(
+      THREE.MathUtils.clamp(anchor.x + off.x, -ARENA_HALF_W + 3, ARENA_HALF_W - 3),
+      0,
+      THREE.MathUtils.clamp(anchor.z + off.z, -ARENA_HALF_L + 4, ARENA_HALF_L - 4),
+    );
+    npc.state = npc.role === 'flank' && Math.random() > 0.5 ? 'flank' : 'formation';
+    npc.stateTimer = 2.2 + Math.random() * 1.4;
+    npc.coverPos = null;
+  }
+
+  private updateNpcs(dt: number) {
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    const obstacles = this.arena.obstacles;
+    this.updateSquadAnchors(dt);
+
+    // Compute approximate enemy squad centroid for smart cover orientation
+    let alphaSumX = 0, alphaSumZ = 0, alphaCnt = 0;
+    let bravoSumX = 0, bravoSumZ = 0, bravoCnt = 0;
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      if (!n.alive) continue;
+      if (n.team === 'alpha') {
+        alphaSumX += n.pos.x; alphaSumZ += n.pos.z; alphaCnt++;
+      } else {
+        bravoSumX += n.pos.x; bravoSumZ += n.pos.z; bravoCnt++;
+      }
+    }
+    if (this.playerAlive) {
+      alphaSumX += this.playerPos.x; alphaSumZ += this.playerPos.z; alphaCnt++;
+    }
+    const alphaCenterX = alphaCnt > 0 ? alphaSumX / alphaCnt : 0;
+    const alphaCenterZ = alphaCnt > 0 ? alphaSumZ / alphaCnt : 30;
+    const bravoCenterX = bravoCnt > 0 ? bravoSumX / bravoCnt : 0;
+    const bravoCenterZ = bravoCnt > 0 ? bravoSumZ / bravoCnt : -30;
+
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      if (!npc.alive) {
+        npc.visual.updateAnimation(dt, this.elapsed, false, 0, npc.yaw, false, false, 0);
+        continue;
+      }
+
+      if (npc.spottedTimer > 0) npc.spottedTimer = Math.max(0, npc.spottedTimer - dt);
+      if (npc.fireCooldown > 0) npc.fireCooldown = Math.max(0, npc.fireCooldown - dt);
+      if (npc.reloadTimer > 0) {
+        npc.reloadTimer -= dt;
+        if (npc.reloadTimer <= 0) {
+          npc.mag = WEAPONS[npc.weaponId].magSize;
+        }
+      }
+
+      npc.stateTimer -= dt;
+      npc.strafeTimer -= dt;
+      if (npc.strafeTimer <= 0) {
+        npc.strafeDir = -npc.strafeDir;
+        npc.strafeTimer = 1.0 + Math.random() * 1.5;
+      }
+
+      const threatX = npc.team === 'alpha' ? bravoCenterX : alphaCenterX;
+      const threatZ = npc.team === 'alpha' ? bravoCenterZ : alphaCenterZ;
+
+      // 1. Acquire nearest visible enemy target (Bravo also targets player!)
+      let targetDist = 9999;
+      let targetX = threatX;
+      let targetY = 1.3;
+      let targetZ = threatZ;
+      let targetNpc: NpcEntity | null = null;
+      let targetIsPlayer = false;
+
+      const eyeY = npc.crouching ? 1.15 : 1.48;
+
+      for (let j = 0; j < this.npcs.length; j++) {
+        const other = this.npcs[j];
+        if (!other.alive || other.team === npc.team) continue;
+        const dx = other.pos.x - npc.pos.x;
+        const dz = other.pos.z - npc.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 68 || d >= targetDist) continue;
+        if (this.hasLineOfSight(npc.pos.x, eyeY, npc.pos.z, other.pos.x, 1.25, other.pos.z)) {
+          targetDist = d;
+          targetX = other.pos.x;
+          targetY = other.crouching ? 1.02 : 1.25;
+          targetZ = other.pos.z;
+          targetNpc = other;
+          targetIsPlayer = false;
+        }
+      }
+
+      if (npc.team === 'bravo' && this.playerAlive && this.phase === 'playing') {
+        const dx = this.playerPos.x - npc.pos.x;
+        const dz = this.playerPos.z - npc.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 62 && d < targetDist) {
+          const pCrouch = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.touchCrouch;
+          const pEye = pCrouch ? 1.05 : 1.42;
+          if (this.hasLineOfSight(npc.pos.x, eyeY, npc.pos.z, this.playerPos.x, pEye, this.playerPos.z)) {
+            targetDist = d;
+            targetX = this.playerPos.x;
+            targetY = pEye;
+            targetZ = this.playerPos.z;
+            targetNpc = null;
+            targetIsPlayer = true;
+          }
+        }
+      }
+
+      const hasTarget = targetNpc !== null || targetIsPlayer;
+      let moveX = 0;
+      let moveZ = 0;
+      let moveSpeed = 4.9;
+      let desiredYaw = npc.yaw;
+      npc.inCover = false;
+
+      // 2. Tactical Finite State Machine
+      if (npc.reloadTimer > 0 && npc.state !== 'movingToCover' && npc.state !== 'inCover') {
+        const cov = this.findBestCoverPosition(npc, targetX, targetZ);
+        if (cov) {
+          npc.coverPos = cov;
+          npc.targetPos.copy(cov);
+          npc.state = 'movingToCover';
+          npc.stateTimer = 2.0;
+        }
+      }
+
+      if (npc.state === 'movingToCover' && npc.coverPos) {
+        const dx = npc.coverPos.x - npc.pos.x;
+        const dz = npc.coverPos.z - npc.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1.15) {
+          npc.state = 'inCover';
+          npc.stateTimer = 1.6 + Math.random() * 1.4;
+          npc.inCover = true;
+          npc.crouching = true;
+        } else {
+          const steered = this.steerAroundObstacles(npc, dx / dist, dz / dist);
+          moveX = steered.x;
+          moveZ = steered.z;
+          moveSpeed = 5.4;
+          npc.crouching = false;
+          desiredYaw = Math.atan2(moveX, moveZ);
+        }
+      } else if (npc.state === 'inCover') {
+        npc.inCover = true;
+        npc.crouching = true;
+        moveSpeed = 1.2;
+        desiredYaw = Math.atan2(targetX - npc.pos.x, targetZ - npc.pos.z);
+
+        // Transition out of cover to peek & fire once reloaded and recovered
+        if (npc.reloadTimer <= 0 && npc.stateTimer <= 0) {
+          if (hasTarget || Math.random() < 0.65) {
+            npc.state = 'peekFire';
+            npc.stateTimer = 1.9 + Math.random() * 1.2;
+            npc.crouching = false;
+          } else {
+            this.pickTacticalDestination(npc, threatX, threatZ);
+          }
+        }
+      } else if (hasTarget) {
+        // Active firefight: peek/strafe while maintaining ideal range & clean facing toward enemy
+        npc.state = 'peekFire';
+        npc.lastSeenEnemyPos = npc.lastSeenEnemyPos || new THREE.Vector3();
+        npc.lastSeenEnemyPos.set(targetX, 0, targetZ);
+        desiredYaw = Math.atan2(targetX - npc.pos.x, targetZ - npc.pos.z);
+
+        const toX = (targetX - npc.pos.x) / Math.max(0.1, targetDist);
+        const toZ = (targetZ - npc.pos.z) / Math.max(0.1, targetDist);
+        const strafeX = -toZ * npc.strafeDir;
+        const strafeZ = toX * npc.strafeDir;
+
+        const idealMin = npc.weaponId === 'shotgun' ? 8 : npc.weaponId === 'marksman' ? 23 : 13;
+        const idealMax = npc.weaponId === 'shotgun' ? 16 : npc.weaponId === 'marksman' ? 38 : 27;
+        let radial = 0;
+        if (targetDist > idealMax) radial = 0.6;
+        else if (targetDist < idealMin) radial = -0.5;
+
+        const steered = this.steerAroundObstacles(
+          npc,
+          strafeX * 0.72 + toX * radial,
+          strafeZ * 0.72 + toZ * radial,
+        );
+        moveX = steered.x;
+        moveZ = steered.z;
+        moveSpeed = 3.35;
+        npc.crouching = targetDist > 24 && npc.role === 'support';
+
+        if (npc.stateTimer <= 0 && (npc.hp < npc.maxHp * 0.7 || Math.random() < 0.35)) {
+          this.pickTacticalDestination(npc, targetX, targetZ);
+        }
+      } else {
+        // Formation advance / regroup / flank
+        npc.reactionTimer = 0;
+        npc.crouching = false;
+
+        if (npc.stateTimer <= 0 || npc.pos.distanceTo(npc.targetPos) < 1.8) {
+          this.pickTacticalDestination(npc, threatX, threatZ);
+        }
+
+        const dx = npc.targetPos.x - npc.pos.x;
+        const dz = npc.targetPos.z - npc.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.75) {
+          const steered = this.steerAroundObstacles(npc, dx / dist, dz / dist);
+          moveX = steered.x;
+          moveZ = steered.z;
+          moveSpeed = npc.state === 'regroup' ? 5.6 : 4.85;
+          // Turn cleanly into actual walking direction so model never slides sideways
+          desiredYaw = Math.atan2(moveX, moveZ);
+        } else {
+          // Face enemy direction while holding formation slot
+          desiredYaw = Math.atan2(threatX - npc.pos.x, threatZ - npc.pos.z);
+        }
+      }
+
+      // Smoothly turn toward desiredYaw and track angular velocity for banking lean
+      const deltaYaw = Math.atan2(Math.sin(desiredYaw - npc.yaw), Math.cos(desiredYaw - npc.yaw));
+      const maxTurn = hasTarget ? 9.0 : 7.0;
+      const stepYaw = deltaYaw * Math.min(1, dt * maxTurn);
+      npc.yaw += stepYaw;
+      npc.lastTurnRate = THREE.MathUtils.damp(npc.lastTurnRate, stepYaw / Math.max(0.001, dt), 8, dt);
+
+      // Fire burst when aligned with visible enemy & not hunkered down reloading
+      if (
+        hasTarget &&
+        this.phase === 'playing' &&
+        npc.reloadTimer <= 0 &&
+        !npc.inCover &&
+        Math.abs(deltaYaw) < 0.36
+      ) {
+        npc.reactionTimer += dt;
+        const reactThreshold = npc.team === 'alpha' ? 0.32 : diff.enemyReactionTime;
+        if (npc.reactionTimer >= reactThreshold && npc.fireCooldown <= 0) {
+          this.fireNpcWeapon(npc, targetX, targetY, targetZ, targetDist, targetNpc, targetIsPlayer);
+        }
+      }
+
+      // Soft squad separation so 6 troops keep crisp formation spacing
+      for (let j = 0; j < this.npcs.length; j++) {
+        if (i === j || !this.npcs[j].alive) continue;
+        const other = this.npcs[j];
+        const sx = npc.pos.x - other.pos.x;
+        const sz = npc.pos.z - other.pos.z;
+        const dSq = sx * sx + sz * sz;
+        if (dSq > 0.001 && dSq < 2.5 * 2.5) {
+          const d = Math.sqrt(dSq);
+          const push = (2.5 - d) * 0.65;
+          moveX += (sx / d) * push;
+          moveZ += (sz / d) * push;
+        }
+      }
+
+      const mLen = Math.hypot(moveX, moveZ);
+      const targetVx = mLen > 0.01 ? (moveX / mLen) * moveSpeed * Math.min(1, mLen) : 0;
+      const targetVz = mLen > 0.01 ? (moveZ / mLen) * moveSpeed * Math.min(1, mLen) : 0;
+      npc.vel.x = THREE.MathUtils.damp(npc.vel.x, targetVx, 11, dt);
+      npc.vel.z = THREE.MathUtils.damp(npc.vel.z, targetVz, 11, dt);
+
+      npc.pos.x += npc.vel.x * dt;
+      npc.pos.z += npc.vel.z * dt;
+      resolveCircleObstacles(npc.pos, NPC_RADIUS, obstacles);
+
+      npc.visual.root.position.copy(npc.pos);
+      const speed = Math.hypot(npc.vel.x, npc.vel.z);
+      npc.visual.updateAnimation(
+        dt,
+        this.elapsed,
+        true,
+        speed,
+        npc.yaw,
+        npc.crouching,
+        npc.inCover,
+        npc.lastTurnRate,
+      );
+
+      if (npc.visual.hpBarGroup.visible) {
+        npc.visual.hpBarGroup.lookAt(this.camera.position);
+      }
+    }
+  }
+
+  private fireNpcWeapon(
+    npc: NpcEntity,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    dist: number,
+    targetNpc: NpcEntity | null,
+    targetIsPlayer: boolean,
+  ) {
+    const spec = WEAPONS[npc.weaponId];
+    const diff = DIFFICULTY_CONFIGS[this.difficulty];
+    npc.mag -= 1;
+    npc.spottedTimer = 2.6;
+    npc.fireCooldown =
+      npc.team === 'bravo'
+        ? diff.enemyBurstCooldown * (npc.weaponId === 'carbine' ? 0.55 : 1.35)
+        : 0.38 * (npc.weaponId === 'carbine' ? 0.65 : 1.4);
+
+    if (npc.mag <= 0) {
+      npc.reloadTimer = spec.reloadTime * 1.1;
+    }
+
+    npc.visual.triggerMuzzleFlash();
+    npc.visual.muzzleOffset.getWorldPosition(_v2);
+
+    const playerDist = _v2.distanceTo(this.playerPos);
+    this.audio.playGunshot(npc.weaponId, 0.34, playerDist);
+
+    // Accuracy scaled by difficulty and range
+    const baseAcc = npc.team === 'bravo' ? diff.enemyAccuracy : 0.46;
+    const rangeFalloff = Math.max(0.25, 1 - dist / 72);
+    const hitChance = baseAcc * rangeFalloff;
+    const hit = Math.random() < hitChance;
+
+    const missSpread = hit ? 0.14 : 1.35;
+    _v3.set(
+      targetX + (Math.random() - 0.5) * missSpread,
+      targetY + (Math.random() - 0.5) * missSpread * 0.65,
+      targetZ + (Math.random() - 0.5) * missSpread,
+    );
+
+    const tracerColor = npc.team === 'alpha' ? 0x8ad8ff : 0xff8d6b;
+    this.spawnTracer(_v2, _v3, tracerColor, 0.12);
+
+    if (!hit) {
+      this.spawnBurst(_v3, 0xd2b890, 2, 2.2);
+      return;
+    }
+
+    const baseDmg =
+      npc.weaponId === 'marksman' ? 22 : npc.weaponId === 'shotgun' ? 18 : 11;
+    const dmg = Math.round(baseDmg * (npc.team === 'bravo' ? diff.enemyDamageScale : 0.92));
+
+    if (targetIsPlayer) {
+      this.damagePlayer(dmg, npc.pos, npc.name);
+    } else if (targetNpc) {
+      this.spawnBurst(_v3, 0xd93830, 3, 2.8);
+      this.damageNpc(targetNpc, dmg, npc.name, npc.team, spec.shortName, false, false);
+    }
+  }
+
+  // === Player Update ===
+  private updatePlayer(dt: number) {
+    if (this.phase === 'title') {
+      // Sweeping golden-hour tactical orbit showcasing both 6-soldier squads!
+      const angle = this.elapsed * 0.16;
+      const radius = 34;
+      this.camera.position.set(
+        Math.sin(angle) * radius,
+        15.5 + Math.sin(this.elapsed * 0.28) * 2.2,
+        Math.cos(angle) * radius * 0.92,
+      );
+      this.camera.lookAt(0, 1.5, 0);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 60, 4, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.phase !== 'playing') return;
+
+    if (!this.playerAlive) {
+      // Spectate a surviving Alpha squadmate smoothly
+      let target = this.spectateTargetId ? this.npcById.get(this.spectateTargetId) : null;
+      if (!target || !target.alive || target.team !== 'alpha') {
+        target = this.npcs.find((n) => n.team === 'alpha' && n.alive) || null;
+        this.spectateTargetId = target ? target.id : null;
+      }
+      if (target) {
+        const backX = Math.sin(target.yaw) * -4.8;
+        const backZ = Math.cos(target.yaw) * -4.8;
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, target.pos.x + backX, 4, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 4.1, 4, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, target.pos.z + backZ, 4, dt);
+        this.camera.lookAt(target.pos.x, 1.4, target.pos.z);
+      }
+      return;
+    }
+
+    // Keyboard turn fallback for users without mouse lock
+    if (this.keys.has('KeyQ')) this.playerYaw += dt * 2.0;
+    if (this.keys.has('KeyE')) this.playerYaw -= dt * 2.0;
+
+    // Cooldowns & reload
+    if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.reloading) {
+      this.reloadTimer -= dt;
+      if (this.reloadTimer <= 0) {
+        const spec = WEAPONS[this.weaponId];
+        const st = this.ammo[this.weaponId];
+        const need = spec.magSize - st.mag;
+        const take = Math.min(need, st.reserve);
+        st.mag += take;
+        st.reserve -= take;
+        this.reloading = false;
+        this.audio.playReloadClick('end');
+      }
+    }
+
+    // Automatic fire when holding left click or touch Fire button
+    if ((this.firingHeld || this.touchFiring) && WEAPONS[this.weaponId].automatic) {
+      this.tryPlayerShoot();
+    }
+
+    // Combined Keyboard + Mobile Touch XY movement vector relative to camera yaw
+    const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const kbRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    const forward = THREE.MathUtils.clamp(kbFwd + this.touchMoveY, -1, 1);
+    const right = THREE.MathUtils.clamp(kbRight + this.touchMoveX, -1, 1);
+
+    const crouching = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.touchCrouch;
+    const sprinting =
+      ((this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && forward > 0.25 && !crouching && !this.ads) ||
+      (this.touchMoveY > 0.85 && !crouching && !this.ads);
+    const speed = crouching ? 3.8 : sprinting ? 9.1 : this.ads ? 4.3 : 6.4;
+
+    const sinY = Math.sin(this.playerYaw);
+    const cosY = Math.cos(this.playerYaw);
+    let wishX = -sinY * forward + cosY * right;
+    let wishZ = -cosY * forward - sinY * right;
+    const wLen = Math.hypot(wishX, wishZ);
+    if (wLen > 0.01) {
+      const mag = Math.min(1, wLen);
+      wishX = (wishX / wLen) * speed * mag;
+      wishZ = (wishZ / wLen) * speed * mag;
+      if (this.playerOnGround) {
+        this.audio.playFootstep(sprinting);
+      }
+    }
+
+    this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, wishX, 14, dt);
+    this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, wishZ, 14, dt);
+
+    // Jump & gravity (supports keyboard Space & mobile Jump button)
+    if ((this.keys.has('Space') || this.touchJumpQueued) && this.playerOnGround && !crouching) {
+      this.playerVel.y = 6.3;
+      this.playerOnGround = false;
+    }
+    this.touchJumpQueued = false;
+    if (!this.playerOnGround) {
+      this.playerVel.y -= 17.5 * dt;
+    }
+
+    this.playerPos.x += this.playerVel.x * dt;
+    this.playerPos.y += this.playerVel.y * dt;
+    this.playerPos.z += this.playerVel.z * dt;
+
+    if (this.playerPos.y <= 0) {
+      this.playerPos.y = 0;
+      this.playerVel.y = 0;
+      this.playerOnGround = true;
+    }
+
+    resolveCircleObstacles(this.playerPos, PLAYER_RADIUS, this.arena.obstacles);
+
+    // Smooth recoil decay
+    this.recoilKickPitch = THREE.MathUtils.damp(this.recoilKickPitch, 0, 12, dt);
+    this.recoilKickYaw = THREE.MathUtils.damp(this.recoilKickYaw, 0, 12, dt);
+
+    // Update camera transform
+    const eyeHeight = crouching ? PLAYER_EYE_CROUCH : PLAYER_EYE_STAND;
+    this.camera.position.set(
+      this.playerPos.x,
+      THREE.MathUtils.damp(this.camera.position.y, this.playerPos.y + eyeHeight, 15, dt),
+      this.playerPos.z,
+    );
+
+    _euler.set(
+      THREE.MathUtils.clamp(this.playerPitch + this.recoilKickPitch, -1.35, 1.35),
+      this.playerYaw + this.recoilKickYaw,
+      0,
+      'YXZ',
+    );
+    this.camera.quaternion.setFromEuler(_euler);
+
+    // Dynamic FOV (sprint widen + ADS zoom)
+    const spec = WEAPONS[this.weaponId];
+    const targetFov = this.ads && !this.reloading ? spec.adsFov : sprinting ? 82 : 75;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 13, dt);
+      this.camera.updateProjectionMatrix();
+    }
+
+    const moveRatio = Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 7);
+    const reloadProgress = this.reloading ? 1 - this.reloadTimer / spec.reloadTime : 0;
+    this.weaponRig.update(dt, this.elapsed, moveRatio, this.ads, sprinting, this.reloading, reloadProgress);
+  }
+
+  private updateEffects(dt: number) {
+    for (let i = 0; i < this.tracers.length; i++) {
+      const t = this.tracers[i];
+      if (t.life <= 0) continue;
+      t.life -= dt;
+      if (t.life <= 0) {
+        t.mesh.visible = false;
+      } else {
+        t.mat.opacity = (t.life / t.maxLife) * 0.85;
+      }
+    }
+
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+      } else {
+        p.vel.y -= p.gravity * dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        if (p.mesh.position.y < 0.05) {
+          p.mesh.position.y = 0.05;
+          p.vel.y *= -0.25;
+        }
+        p.mat.opacity = (p.life / p.maxLife) * 0.9;
+      }
+    }
+  }
+
+  // === Tactical Radar Canvas Renderer ===
+  private renderRadar() {
+    const canvas = this.radarCanvas;
+    if (!canvas || this.phase === 'title') return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.fillStyle = 'rgba(18, 17, 15, 0.82)';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle tactical grid
+    ctx.strokeStyle = 'rgba(245, 240, 228, 0.08)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo((w / 4) * i, 0);
+      ctx.lineTo((w / 4) * i, h);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, (h / 4) * i);
+      ctx.lineTo(w, (h / 4) * i);
+      ctx.stroke();
+    }
+
+    const sx = (x: number) => ((x + ARENA_HALF_W) / (ARENA_HALF_W * 2)) * w;
+    const sz = (z: number) => ((z + ARENA_HALF_L) / (ARENA_HALF_L * 2)) * h;
+
+    // Cover footprints
+    ctx.fillStyle = 'rgba(186, 172, 148, 0.34)';
+    for (const o of this.arena.obstacles) {
+      if (o.id.startsWith('bound_')) continue;
+      ctx.fillRect(sx(o.minX), sz(o.minZ), sx(o.maxX) - sx(o.minX), sz(o.maxZ) - sz(o.minZ));
+    }
+
+    // Alpha squad formation anchor crosshair
+    const ax = sx(this.squadAnchors.alpha.x);
+    const az = sz(this.squadAnchors.alpha.z);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(ax - 4, az);
+    ctx.lineTo(ax + 4, az);
+    ctx.moveTo(ax, az - 4);
+    ctx.lineTo(ax, az + 4);
+    ctx.stroke();
+
+    // 6x6 Squad Markers (gold outline indicates soldier holding physical cover)
+    for (const npc of this.npcs) {
+      if (!npc.alive) continue;
+      const nx = sx(npc.pos.x);
+      const nz = sz(npc.pos.z);
+      if (npc.team === 'alpha') {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(nx, nz, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        if (npc.inCover) {
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(nx, nz, 4.9, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = npc.spottedTimer > 0 ? '#ef4444' : 'rgba(239, 68, 68, 0.48)';
+        ctx.beginPath();
+        ctx.moveTo(nx, nz - 3.6);
+        ctx.lineTo(nx + 3.2, nz + 2.8);
+        ctx.lineTo(nx - 3.2, nz + 2.8);
+        ctx.closePath();
+        ctx.fill();
+        if (npc.inCover && npc.spottedTimer > 0) {
+          ctx.strokeStyle = '#facc15';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Player cone & chevron
+    if (this.playerAlive) {
+      const px = sx(this.playerPos.x);
+      const pz = sz(this.playerPos.z);
+      const dirAngle = -this.playerYaw - Math.PI / 2;
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+      ctx.beginPath();
+      ctx.moveTo(px, pz);
+      ctx.arc(px, pz, 18, dirAngle - 0.55, dirAngle + 0.55);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.arc(px, pz, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private emitHud(force = false) {
+    if (!force && this.hudEmitAccum < 0.065) return;
+    this.hudEmitAccum = 0;
+
+    // Trim expired kill feed entries after 7s
+    this.killFeed = this.killFeed.filter((k) => this.elapsed - k.timestamp < 7.5);
+
+    const spec = WEAPONS[this.weaponId];
+    const moveRatio = Math.min(1, Math.hypot(this.playerVel.x, this.playerVel.z) / 7);
+    const spreadPx = Math.round(
+      (this.ads ? 4 : 10) +
+        spec.spreadHip * 260 +
+        moveRatio * 10 +
+        this.recoilKickPitch * 180,
+    );
+    const spectate = this.spectateTargetId ? this.npcById.get(this.spectateTargetId) : null;
+
+    this.onHudUpdate({
+      phase: this.phase,
+      roundNumber: this.roundNumber,
+      maxRounds: MATCH_TARGET_ROUNDS * 2 - 1,
+      alphaRounds: this.alphaRounds,
+      bravoRounds: this.bravoRounds,
+      alphaAlive: this.countAlive('alpha'),
+      bravoAlive: this.countAlive('bravo'),
+      alphaTotal: SQUAD_SIZE,
+      bravoTotal: SQUAD_SIZE,
+      timeRemaining: this.timeRemaining,
+      playerAlive: this.playerAlive,
+      hp: Math.ceil(this.hp),
+      maxHp: this.maxHp,
+      armor: Math.ceil(this.armor),
+      maxArmor: this.maxArmor,
+      weaponId: this.weaponId,
+      ammo: {
+        carbine: { ...this.ammo.carbine },
+        shotgun: { ...this.ammo.shotgun },
+        marksman: { ...this.ammo.marksman },
+      },
+      reloading: this.reloading,
+      reloadProgress: this.reloading ? 1 - this.reloadTimer / spec.reloadTime : 0,
+      ads: this.ads,
+      sprinting:
+        (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+        this.keys.has('KeyW') &&
+        !this.ads,
+      crouching: this.keys.has('ControlLeft') || this.keys.has('ControlRight'),
+      crosshairSpread: spreadPx,
+      squadOrder: this.squadOrder,
+      difficulty: this.difficulty,
+      pointerLocked: this.pointerLocked,
+      muted: this.audio.isMuted(),
+      invertY: this.invertY,
+      alphaInCover: this.npcs.filter((n) => n.alive && n.team === 'alpha' && n.inCover).length,
+      bravoInCover: this.npcs.filter((n) => n.alive && n.team === 'bravo' && n.inCover).length,
+      hitmarkerSeq: this.hitmarkerSeq,
+      hitmarkerHeadshot: this.hitmarkerHeadshot,
+      hitmarkerKill: this.hitmarkerKill,
+      damageSeq: this.damageSeq,
+      damageAngle: this.damageAngle,
+      killFeed: [...this.killFeed],
+      stats: { ...this.stats },
+      roundSummary: this.roundSummary ? { ...this.roundSummary } : null,
+      modelLoaded: this.modelLoaded,
+      modelError: this.modelError,
+      spectateName: !this.playerAlive && spectate ? spectate.name : null,
+    });
+  }
+
+  // === Render Loop (GPU rAF + Software-WebGL afterDraw Pacing) ===
+  private afterDraw(cb: () => void) {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+    if (!sync) {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        gl.deleteSync(sync);
+        return;
+      }
+      const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 6);
+      } else {
+        gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 6);
+  }
+
+  private scheduleNextFrame() {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = () => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    this.elapsed += dt;
+    this.hudEmitAccum += dt;
+
+    if (!this.contextLost) {
+      this.arena.update(dt, this.elapsed);
+
+      if (this.phase === 'playing') {
+        this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+        if (this.timeRemaining <= 0) {
+          const alphaAlive = this.countAlive('alpha');
+          const bravoAlive = this.countAlive('bravo');
+          this.endRound(alphaAlive >= bravoAlive ? 'alpha' : 'bravo', 'Time expired');
+        }
+      }
+
+      this.updatePlayer(dt);
+      if (this.phase !== 'paused') {
+        this.updateNpcs(dt);
+      }
+      this.updateEffects(dt);
+      this.renderRadar();
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.emitHud(false);
+    this.scheduleNextFrame();
+  };
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('wheel', this.onWheel);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('mousedown', this.onMouseDown);
+    canvas.removeEventListener('contextmenu', this.onContextMenu);
+    canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
+    this.resizeObserver?.disconnect();
+
+    this.audio.dispose();
+    this.weaponRig.dispose();
+    this.arena.dispose();
+    this.textures.dispose();
+    this.tracerGeo.dispose();
+    this.particleGeo.dispose();
+    this.tracers.forEach((t) => t.mat.dispose());
+    this.particles.forEach((p) => p.mat.dispose());
+    this.renderer.dispose();
+    if (canvas.parentElement === this.mountEl) {
+      this.mountEl.removeChild(canvas);
+    }
+  }
+}
