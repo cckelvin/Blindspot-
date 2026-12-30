@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fetchCachedAssetBuffer } from './assetCache';
 import type { ProceduralTextureSet } from './textures';
 import type { Team } from './types';
 
@@ -24,6 +25,8 @@ export interface TroopUniforms {
   uRecoil: { value: number };
   uBreathPhase: { value: number };
   uTurnLean: { value: number };
+  uStrafeLean: { value: number };
+  uHitFlinch: { value: number };
 }
 
 export interface TroopVisual {
@@ -61,6 +64,7 @@ export interface TroopVisual {
     crouching: boolean,
     inCover: boolean,
     turnRate: number,
+    strafeLean?: number,
   ) => void;
 }
 
@@ -124,9 +128,11 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
     uRecoil: { value: 0 },
     uBreathPhase: { value: Math.random() * Math.PI * 2 },
     uTurnLean: { value: 0 },
+    uStrafeLean: { value: 0 },
+    uHitFlinch: { value: 0 },
   };
 
-  mat.customProgramCacheKey = () => 'troop-walk-articulated-v2';
+  mat.customProgramCacheKey = () => 'troop-walk-articulated-v3';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStridePhase = uniforms.uStridePhase;
@@ -135,6 +141,8 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
     shader.uniforms.uRecoil = uniforms.uRecoil;
     shader.uniforms.uBreathPhase = uniforms.uBreathPhase;
     shader.uniforms.uTurnLean = uniforms.uTurnLean;
+    shader.uniforms.uStrafeLean = uniforms.uStrafeLean;
+    shader.uniforms.uHitFlinch = uniforms.uHitFlinch;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -145,6 +153,8 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
       uniform float uRecoil;
       uniform float uBreathPhase;
       uniform float uTurnLean;
+      uniform float uStrafeLean;
+      uniform float uHitFlinch;
       `,
     );
 
@@ -154,42 +164,48 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
       {
         vec3 p = transformed;
 
-        // Exclude front rifle/hand protrusion from leg deformation
-        float weaponMask = smoothstep(0.11, 0.16, p.z) * smoothstep(-0.12, -0.03, p.y);
-        float legRegion = (1.0 - smoothstep(-0.08, 0.04, p.y)) * (1.0 - weaponMask);
-        float torsoRegion = smoothstep(-0.02, 0.14, p.y);
+        // Isolate front rifle & hands from lower-body gait deformation
+        float weaponMask = smoothstep(0.105, 0.155, p.z) * smoothstep(-0.12, -0.025, p.y);
+        float legRegion = (1.0 - smoothstep(-0.07, 0.045, p.y)) * (1.0 - weaponMask);
+        float torsoRegion = smoothstep(-0.02, 0.13, p.y);
+        float headRegion = smoothstep(0.28, 0.42, p.y);
+        float ankleRegion = (1.0 - smoothstep(-0.46, -0.35, transformed.y)) * (1.0 - weaponMask);
 
-        // Smooth left / right leg separation around center line
-        float leftLegW = smoothstep(0.035, -0.035, p.x) * legRegion;
-        float rightLegW = smoothstep(-0.035, 0.035, p.x) * legRegion;
+        // Smooth left / right leg weights
+        float leftW = smoothstep(0.032, -0.032, p.x);
+        float rightW = smoothstep(-0.032, 0.032, p.x);
+        float leftLegW = leftW * legRegion;
+        float rightLegW = rightW * legRegion;
 
-        // Neutralize part of the static baked mid-stride when standing/crouching,
-        // and drive full dynamic opposing hip + knee swings while walking!
-        float sL = sin(uStridePhase);
-        float sR = sin(uStridePhase + 3.14159265);
-        float hipAngleL = (sL * 0.44 - 0.12) * uWalkWeight;
-        float hipAngleR = (sR * 0.44 + 0.12) * uWalkWeight;
+        // Natural human walk cycle curve (faster swing phase, steady grounded stance phase)
+        float phL = uStridePhase;
+        float phR = uStridePhase + 3.14159265;
+        float sL = sin(phL) + 0.18 * sin(2.0 * phL);
+        float sR = sin(phR) + 0.18 * sin(2.0 * phR);
 
-        // Hip swing around (y = -0.04)
+        // Slightly larger swing amplitude at full sprint, neutralized smoothly when stopped
+        float hipAmp = 0.42 * (0.65 + 0.35 * uWalkWeight);
+        float hipAngleL = (sL * hipAmp - 0.10) * uWalkWeight;
+        float hipAngleR = (sR * hipAmp + 0.10) * uWalkWeight;
+
+        // Hip pivot rotation around y = -0.04
         float hipY = -0.04;
         float dyHip = p.y - hipY;
         float cL = cos(hipAngleL), snL = sin(hipAngleL);
         vec2 rotL = vec2(p.z * cL - dyHip * snL, p.z * snL + dyHip * cL + hipY);
-
         float cR = cos(hipAngleR), snR = sin(hipAngleR);
         vec2 rotR = vec2(p.z * cR - dyHip * snR, p.z * snR + dyHip * cR + hipY);
 
-        // Blend leg hip swing smoothly
         p.z = mix(p.z, rotL.x, leftLegW);
         p.y = mix(p.y, rotL.y, leftLegW);
         p.z = mix(p.z, rotR.x, rightLegW);
         p.y = mix(p.y, rotR.y, rightLegW);
 
-        // Knee articulation (below y = -0.24) lifts swinging boot naturally
-        float kneeW = (1.0 - smoothstep(-0.27, -0.17, transformed.y)) * (1.0 - weaponMask);
-        float kneeBendL = max(0.0, sL) * 0.56 * uWalkWeight * smoothstep(0.035, -0.035, transformed.x) * kneeW;
-        float kneeBendR = max(0.0, sR) * 0.56 * uWalkWeight * smoothstep(-0.035, 0.035, transformed.x) * kneeW;
-        float kneeBend = kneeBendL + kneeBendR;
+        // Anatomical knee flexion during forward swing & push-off
+        float kneeW = (1.0 - smoothstep(-0.27, -0.16, transformed.y)) * (1.0 - weaponMask);
+        float swingL = max(0.0, sin(phL - 0.35)) * 0.62 * uWalkWeight * leftW * kneeW;
+        float swingR = max(0.0, sin(phR - 0.35)) * 0.62 * uWalkWeight * rightW * kneeW;
+        float kneeBend = swingL + swingR;
 
         if (kneeBend > 0.0001) {
           float kneeY = -0.23;
@@ -199,37 +215,51 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
           float newY = p.z * sK + dyK * cK + kneeY;
           p.z = newZ;
           p.y = newY;
-          // Lift foot slightly during forward swing so boots never clip floor
-          p.y += kneeBend * 0.045;
+          // Lift swinging boot cleanly so sole clears terrain naturally
+          p.y += kneeBend * 0.052;
         }
 
-        // Subtle knee-bend crouch posture (lowers torso & pushes knees forward, feet stay grounded)
+        // Heel-strike to toe-off ankle roll
+        float toeL = cos(phL) * 0.16 * uWalkWeight * leftW * ankleRegion;
+        float toeR = cos(phR) * 0.16 * uWalkWeight * rightW * ankleRegion;
+        p.y += (toeL + toeR) * (transformed.z - 0.02);
+
+        // Grounded crouch posture with forward knee drive & lowered center of gravity
         if (uCrouchWeight > 0.001) {
-          float kneePush = (1.0 - abs(transformed.y + 0.24) * 4.2);
-          p.z += max(0.0, kneePush) * 0.11 * uCrouchWeight * (1.0 - weaponMask);
-          p.y -= smoothstep(-0.46, 0.08, transformed.y) * 0.165 * uCrouchWeight;
+          float kneePush = max(0.0, 1.0 - abs(transformed.y + 0.235) * 4.3);
+          p.z += kneePush * 0.125 * uCrouchWeight * (1.0 - weaponMask);
+          p.y -= smoothstep(-0.46, 0.09, transformed.y) * 0.175 * uCrouchWeight;
         }
 
-        // Upper-body counter-twist synced to stride + breathing + recoil kickback
-        float twist = -sL * 0.095 * uWalkWeight * torsoRegion;
+        // Pelvis lateral hip sway (weight transfers onto planted foot)
+        float hipShiftX = sin(phL) * 0.018 * uWalkWeight * smoothstep(-0.35, 0.06, transformed.y);
+        p.x += hipShiftX;
+
+        // Upper-body counter-rotation to keep rifle stabilized while hips stride
+        float twist = -sin(phL) * 0.115 * uWalkWeight * torsoRegion;
         float cT = cos(twist), sT = sin(twist);
         float tx = p.x * cT - p.z * sT;
         float tz = p.x * sT + p.z * cT;
         p.x = tx;
         p.z = tz;
 
-        // Forward athletic sprint lean + subtle banking on turns
-        float leanFwd = (0.09 * uWalkWeight + 0.05 * uCrouchWeight - uRecoil * 0.14) * torsoRegion;
+        // Slight head counter-stabilization (eyes stay locked downrange)
+        float headFix = sin(phL) * 0.04 * uWalkWeight * headRegion;
+        p.x += headFix * 0.18;
+
+        // Forward athletic sprint lean + lateral strafe/turn banking + hit flinch
+        float leanFwd = (0.115 * uWalkWeight + 0.055 * uCrouchWeight - uRecoil * 0.15 - uHitFlinch * 0.28) * torsoRegion;
+        float leanSide = (uTurnLean + uStrafeLean) * torsoRegion + sin(phL) * 0.026 * uWalkWeight * torsoRegion;
         p.z += (p.y + 0.02) * leanFwd;
-        p.x += (p.y + 0.02) * uTurnLean * torsoRegion;
+        p.x += (p.y + 0.02) * leanSide;
 
-        // Subtle breathing rise & double-frequency stride bob
-        float strideBob = abs(cos(uStridePhase)) * 0.024 * uWalkWeight;
-        float breath = sin(uBreathPhase) * 0.005 * (1.0 - uWalkWeight * 0.5) * torsoRegion;
-        p.y += strideBob + breath;
+        // Double-frequency center-of-mass stride bob (lowest at passing, highest at contact)
+        float strideBob = (0.5 - 0.5 * cos(2.0 * phL)) * 0.028 * uWalkWeight;
+        float breath = sin(uBreathPhase) * 0.0055 * (1.0 - uWalkWeight * 0.45) * torsoRegion;
+        p.y += strideBob + breath - uWalkWeight * 0.012 * torsoRegion;
 
-        // Weapon/torso recoil kickback along -Z
-        p.z -= uRecoil * 0.055 * (torsoRegion + weaponMask);
+        // Crisp rifle/torso recoil kickback along -Z
+        p.z -= (uRecoil * 0.06 + uHitFlinch * 0.08) * (torsoRegion + weaponMask);
 
         transformed = p;
       }
@@ -241,36 +271,52 @@ function attachArticulatedWalkShader(mat: THREE.MeshStandardMaterial): TroopUnif
   return uniforms;
 }
 
-export async function loadTroopTemplate(url = '/models/Troop.glb'): Promise<LoadedTroopTemplate> {
-  const loader = new GLTFLoader();
-  try {
-    const gltf = await loader.loadAsync(url);
-    const root = new THREE.Group();
-    const model = gltf.scene;
+const cachedTemplatePromises = new Map<string, Promise<LoadedTroopTemplate>>();
 
-    // Normalize scale & ground boots flush at y = 0
-    const box = new THREE.Box3().setFromObject(model);
-    const size = box.getSize(new THREE.Vector3());
-    const minY = box.min.y;
-    const scale = size.y > 0.001 ? TARGET_HEIGHT / size.y : 1;
+THREE.Cache.enabled = true;
 
-    model.scale.setScalar(scale);
-    model.position.y = -minY * scale;
-
-    model.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-      }
-    });
-
-    root.add(model);
-    return { prototype: root, height: TARGET_HEIGHT, isFallback: false };
-  } catch (err) {
-    console.warn('Troop.glb failed to load, using procedural fallback:', err);
-    return { prototype: buildFallbackTroop(), height: TARGET_HEIGHT, isFallback: true };
+export function loadTroopTemplate(url = '/models/Troop.glb'): Promise<LoadedTroopTemplate> {
+  const existing = cachedTemplatePromises.get(url);
+  if (existing) {
+    return existing;
   }
+
+  const promise = (async (): Promise<LoadedTroopTemplate> => {
+    const loader = new GLTFLoader();
+    try {
+      const arrayBuffer = await fetchCachedAssetBuffer(url);
+      const gltf = await loader.parseAsync(arrayBuffer, '');
+      const root = new THREE.Group();
+      const model = gltf.scene;
+
+      // Normalize scale & ground boots flush at y = 0
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const minY = box.min.y;
+      const scale = size.y > 0.001 ? TARGET_HEIGHT / size.y : 1;
+
+      model.scale.setScalar(scale);
+      model.position.y = -minY * scale;
+
+      model.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+        }
+      });
+
+      root.add(model);
+      return { prototype: root, height: TARGET_HEIGHT, isFallback: false };
+    } catch (err) {
+      cachedTemplatePromises.delete(url);
+      console.warn('Troop.glb failed to load, using procedural fallback:', err);
+      return { prototype: buildFallbackTroop(), height: TARGET_HEIGHT, isFallback: true };
+    }
+  })();
+
+  cachedTemplatePromises.set(url, promise);
+  return promise;
 }
 
 export function createTroopVisual(
@@ -456,7 +502,7 @@ export function createTroopVisual(
       visual.recoilOffset = 1.0;
       flashMat.rotation = Math.random() * Math.PI * 2;
     },
-    updateAnimation(dt, elapsed, alive, speed, aimYaw, crouching, inCover, turnRate) {
+    updateAnimation(dt, elapsed, alive, speed, aimYaw, crouching, inCover, turnRate, strafeLean = 0) {
       if (visual.flashHitTimer > 0) {
         visual.flashHitTimer = Math.max(0, visual.flashHitTimer - dt);
         if (visual.flashHitTimer === 0) {
@@ -490,6 +536,8 @@ export function createTroopVisual(
           u.uWalkWeight.value = 0;
           u.uCrouchWeight.value = 0;
           u.uRecoil.value = 0;
+          u.uHitFlinch.value = 0;
+          u.uStrafeLean.value = 0;
         }
         return;
       }
@@ -501,21 +549,22 @@ export function createTroopVisual(
       teamRingMat.opacity = team === 'alpha' ? 0.58 : 0.46;
       bodyPivot.rotation.y = aimYaw;
 
-      // Smoothly ramp stride & crouch weights for natural transitions
-      const targetWalk = THREE.MathUtils.clamp((speed - 0.15) / 3.8, 0, 1);
-      visual.walkWeight = THREE.MathUtils.damp(visual.walkWeight, targetWalk, 10, dt);
+      // Smoothly ramp stride & crouch weights for weighted realistic transitions
+      const targetWalk = THREE.MathUtils.clamp((speed - 0.12) / 4.2, 0, 1);
+      visual.walkWeight = THREE.MathUtils.damp(visual.walkWeight, targetWalk, 11, dt);
       visual.crouchWeight = THREE.MathUtils.damp(visual.crouchWeight, crouching ? 1 : 0, 9, dt);
       visual.recoilOffset = THREE.MathUtils.damp(visual.recoilOffset, 0, 13, dt);
 
-      // Speed-synchronized gait frequency so foot movement matches travel distance!
+      // Gait phase tied directly to actual ground velocity (zero foot-sliding)
       if (visual.walkWeight > 0.02) {
-        visual.stridePhase += dt * (2.6 + speed * 1.48);
+        visual.stridePhase += dt * (2.2 + speed * 1.56);
       }
 
-      const clampedTurn = THREE.MathUtils.clamp(turnRate * 0.06, -0.14, 0.14);
+      const clampedTurn = THREE.MathUtils.clamp(turnRate * 0.065, -0.16, 0.16);
+      const clampedStrafe = THREE.MathUtils.clamp(strafeLean * 0.12, -0.14, 0.14);
+      const hitFlinch = visual.flashHitTimer > 0 ? Math.min(1, visual.flashHitTimer / 0.12) : 0;
 
       if (uniformsList.length > 0) {
-        // Articulated GPU vertex animation
         bodyPivot.position.y = 0;
         bodyPivot.rotation.x = 0;
         bodyPivot.rotation.z = 0;
@@ -527,16 +576,16 @@ export function createTroopVisual(
           u.uRecoil.value = visual.recoilOffset;
           u.uBreathPhase.value = elapsed * 2.1 + visual.deathTilt * 1.4;
           u.uTurnLean.value = clampedTurn;
+          u.uStrafeLean.value = clampedStrafe;
+          u.uHitFlinch.value = hitFlinch;
         }
       } else {
-        // Fallback procedural body motion
         const bob = Math.abs(Math.sin(visual.stridePhase)) * 0.09 * visual.walkWeight;
         bodyPivot.position.y = bob - visual.crouchWeight * 0.25;
         bodyPivot.rotation.x = visual.walkWeight * 0.1 - visual.recoilOffset * 0.08;
         bodyPivot.rotation.z = Math.sin(visual.stridePhase) * 0.045 * visual.walkWeight;
       }
 
-      // Sync head hitbox & muzzle vertically during crouch
       const crouchDrop = visual.crouchWeight * 0.31;
       headHitbox.position.y = 1.62 - crouchDrop;
       muzzleOffset.position.y = 1.24 - crouchDrop;

@@ -4,6 +4,10 @@ export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
 export type Difficulty = 'standard' | 'veteran' | 'elite';
 
+export type MapId = 'outpost' | 'harbor' | 'arctic';
+
+export type GameMode = 'elimination' | 'tdm' | 'domination';
+
 export type SquadOrder = 'advance' | 'hold' | 'regroup';
 
 export type GamePhase =
@@ -13,6 +17,94 @@ export type GamePhase =
   | 'roundEnd'
   | 'matchEnd';
 
+export interface MapConfig {
+  id: MapId;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  halfW: number;
+  halfL: number;
+  captureZone: { x: number; z: number; radius: number };
+}
+
+export const MAP_ORDER: MapId[] = ['outpost', 'harbor', 'arctic'];
+
+export const MAP_CONFIGS: Record<MapId, MapConfig> = {
+  outpost: {
+    id: 'outpost',
+    label: 'Desert Outpost',
+    shortLabel: 'Outpost',
+    subtitle: 'Arid canyon depot · 3-lane containers',
+    halfW: 36,
+    halfL: 44,
+    captureZone: { x: 0, z: 0, radius: 7.5 },
+  },
+  harbor: {
+    id: 'harbor',
+    label: 'Harbor Yard',
+    shortLabel: 'Harbor',
+    subtitle: 'Coastal cargo dock · tight choke alleys',
+    halfW: 38,
+    halfL: 44,
+    captureZone: { x: 0, z: 0, radius: 8.0 },
+  },
+  arctic: {
+    id: 'arctic',
+    label: 'Arctic Relay',
+    shortLabel: 'Arctic',
+    subtitle: 'Alpine radar base · long bunker sightlines',
+    halfW: 36,
+    halfL: 42,
+    captureZone: { x: 0, z: 0, radius: 7.5 },
+  },
+};
+
+export interface ModeConfig {
+  id: GameMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+  durationSeconds: number;
+  targetScore: number;
+  respawns: boolean;
+  respawnDelay: number;
+}
+
+export const MODE_ORDER: GameMode[] = ['elimination', 'tdm', 'domination'];
+
+export const MODE_CONFIGS: Record<GameMode, ModeConfig> = {
+  elimination: {
+    id: 'elimination',
+    label: 'Elimination',
+    shortLabel: 'Elim',
+    description: 'Best of 5 · no respawns per round',
+    durationSeconds: 150,
+    targetScore: 3,
+    respawns: false,
+    respawnDelay: 0,
+  },
+  tdm: {
+    id: 'tdm',
+    label: 'Team Deathmatch',
+    shortLabel: 'TDM',
+    description: 'First squad to 25 kills · fast respawns',
+    durationSeconds: 240,
+    targetScore: 25,
+    respawns: true,
+    respawnDelay: 3.0,
+  },
+  domination: {
+    id: 'domination',
+    label: 'Zone Control',
+    shortLabel: 'Zone',
+    description: 'Hold center sector to reach 100 pts',
+    durationSeconds: 240,
+    targetScore: 100,
+    respawns: true,
+    respawnDelay: 3.5,
+  },
+};
+
 export interface WeaponSpec {
   id: WeaponId;
   slot: 1 | 2 | 3;
@@ -21,15 +113,15 @@ export interface WeaponSpec {
   damage: number;
   headshotMult: number;
   pellets: number;
-  fireRate: number; // shots per second
+  fireRate: number;
   automatic: boolean;
   magSize: number;
   reserveMax: number;
-  reloadTime: number; // seconds
-  spreadHip: number; // radians
-  spreadAds: number; // radians
-  recoilPitch: number; // radians
-  recoilYaw: number; // radians
+  reloadTime: number;
+  spreadHip: number;
+  spreadAds: number;
+  recoilPitch: number;
+  recoilYaw: number;
   adsFov: number;
   range: number;
   moveSpreadMult: number;
@@ -162,16 +254,24 @@ export interface WeaponAmmoState {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  mapId: MapId;
+  mode: GameMode;
   roundNumber: number;
   maxRounds: number;
   alphaRounds: number;
   bravoRounds: number;
+  alphaScore: number;
+  bravoScore: number;
+  targetScore: number;
   alphaAlive: number;
   bravoAlive: number;
   alphaTotal: number;
   bravoTotal: number;
   timeRemaining: number;
   playerAlive: boolean;
+  respawnTimer: number;
+  captureProgress: number; // -1 bravo, 0 neutral, +1 alpha
+  captureOwner: Team | null;
   hp: number;
   maxHp: number;
   armor: number;
@@ -195,7 +295,7 @@ export interface HudSnapshot {
   hitmarkerHeadshot: boolean;
   hitmarkerKill: boolean;
   damageSeq: number;
-  damageAngle: number; // radians relative to player forward
+  damageAngle: number;
   killFeed: KillFeedItem[];
   stats: MatchStats;
   roundSummary: RoundSummary | null;
@@ -246,6 +346,6 @@ export const DIFFICULTY_CONFIGS: Record<Difficulty, DifficultyConfig> = {
 
 export const ARENA_HALF_W = 36;
 export const ARENA_HALF_L = 44;
-export const MATCH_TARGET_ROUNDS = 3; // First to 3 rounds (best of 5)
+export const MATCH_TARGET_ROUNDS = 3;
 export const ROUND_DURATION_SECONDS = 150;
 export const SQUAD_SIZE = 6;

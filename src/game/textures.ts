@@ -462,6 +462,189 @@ function buildSoftParticleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export function buildThemedGroundTexture(
+  theme: 'harbor' | 'arctic',
+  maxAniso: number,
+): { albedo: THREE.CanvasTexture; roughness: THREE.CanvasTexture } {
+  const size = 512;
+  const rand = createSeededRandom(theme === 'harbor' ? 733 : 907);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  if (theme === 'harbor') {
+    // Weathered maritime concrete/asphalt deck
+    ctx.fillStyle = '#5a626b';
+    ctx.fillRect(0, 0, size, size);
+    rctx.fillStyle = '#b8b8b8';
+    rctx.fillRect(0, 0, size, size);
+
+    // Slab grid expansion joints
+    ctx.strokeStyle = 'rgba(30, 34, 40, 0.45)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i <= size; i += 128) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+    }
+
+    // Damp patches (lower roughness) & salt stains
+    for (let i = 0; i < 42; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 20 + rand() * 68;
+      const dark = rand() > 0.45;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, dark ? 'rgba(42, 48, 56, 0.34)' : 'rgba(130, 140, 150, 0.16)');
+      g.addColorStop(1, 'rgba(90, 98, 107, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (dark) {
+        const rg = rctx.createRadialGradient(x, y, 2, x, y, r);
+        rg.addColorStop(0, 'rgba(82, 82, 82, 0.5)');
+        rg.addColorStop(1, 'rgba(184, 184, 184, 0)');
+        rctx.fillStyle = rg;
+        rctx.beginPath();
+        rctx.arc(x, y, r, 0, Math.PI * 2);
+        rctx.fill();
+      }
+    }
+
+    for (let i = 0; i < 3600; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(34,38,44,0.28)' : 'rgba(148,158,170,0.2)';
+      ctx.fillRect(x, y, 1 + rand() * 2, 1 + rand() * 2);
+    }
+  } else {
+    // Sunlit packed alpine snow with wind drifts
+    ctx.fillStyle = '#dce6ef';
+    ctx.fillRect(0, 0, size, size);
+    rctx.fillStyle = '#c8c8c8';
+    rctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 55; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 28 + rand() * 78;
+      const cool = rand() > 0.45;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, cool ? 'rgba(176, 198, 222, 0.34)' : 'rgba(248, 251, 255, 0.45)');
+      g.addColorStop(1, 'rgba(220, 230, 239, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Wind-carved sastrugi streaks
+    ctx.strokeStyle = 'rgba(162, 184, 210, 0.22)';
+    ctx.lineWidth = 3;
+    for (let y = 18; y < size; y += 30) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 20) {
+        const wy = y + Math.sin(x * 0.02 + y * 0.08) * 6;
+        if (x === 0) ctx.moveTo(x, wy);
+        else ctx.lineTo(x, wy);
+      }
+      ctx.stroke();
+    }
+
+    for (let i = 0; i < 2600; i++) {
+      ctx.fillStyle = rand() > 0.55 ? 'rgba(255,255,255,0.45)' : 'rgba(148,172,196,0.22)';
+      ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 2, 1 + rand() * 2);
+    }
+  }
+
+  const albedo = finalizeColorTex(albedoCanvas, maxAniso, 18, 18);
+  const roughness = new THREE.CanvasTexture(roughCanvas);
+  roughness.wrapS = THREE.RepeatWrapping;
+  roughness.wrapT = THREE.RepeatWrapping;
+  roughness.repeat.set(18, 18);
+  roughness.anisotropy = maxAniso;
+  roughness.needsUpdate = true;
+  return { albedo, roughness };
+}
+
+export function buildThemedSkyTexture(theme: 'harbor' | 'arctic'): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+
+  if (theme === 'harbor') {
+    grad.addColorStop(0.0, '#274463');
+    grad.addColorStop(0.28, '#537391');
+    grad.addColorStop(0.46, '#96aebf');
+    grad.addColorStop(0.52, '#c7b8a8');
+    grad.addColorStop(0.58, '#5e7382');
+    grad.addColorStop(1.0, '#2a3c4a');
+  } else {
+    grad.addColorStop(0.0, '#1f4f85');
+    grad.addColorStop(0.28, '#5b95cb');
+    grad.addColorStop(0.47, '#c4ddf2');
+    grad.addColorStop(0.52, '#eaf3fa');
+    grad.addColorStop(0.58, '#c6d6e6');
+    grad.addColorStop(1.0, '#8ba3bc');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  const rand = createSeededRandom(theme === 'harbor' ? 515 : 811);
+  for (let i = 0; i < 48; i++) {
+    const cx = rand() * w;
+    const cy = h * (0.12 + rand() * 0.3);
+    const rw = 70 + rand() * 170;
+    const rh = 10 + rand() * 24;
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rw);
+    g.addColorStop(0, theme === 'harbor' ? 'rgba(220, 228, 236, 0.28)' : 'rgba(255, 255, 255, 0.35)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, rh / rw);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rw, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const sx = theme === 'harbor' ? w * 0.72 : w * 0.32;
+  const sy = theme === 'harbor' ? h * 0.38 : h * 0.3;
+  const sunGrad = ctx.createRadialGradient(sx, sy, 6, sx, sy, 125);
+  sunGrad.addColorStop(0, 'rgba(255, 252, 244, 0.96)');
+  sunGrad.addColorStop(0.14, theme === 'harbor' ? 'rgba(255, 218, 172, 0.55)' : 'rgba(220, 240, 255, 0.65)');
+  sunGrad.addColorStop(0.5, 'rgba(255, 240, 220, 0.14)');
+  sunGrad.addColorStop(1, 'rgba(255, 240, 220, 0)');
+  ctx.fillStyle = sunGrad;
+  ctx.beginPath();
+  ctx.arc(sx, sy, 125, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createProceduralTextures(maxAniso: number): ProceduralTextureSet {
   const ground = buildGroundTextures(maxAniso);
   const concreteAlbedo = buildConcreteTexture(maxAniso, false);

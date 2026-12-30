@@ -1,4 +1,27 @@
+import { fetchCachedAssetBuffer } from './assetCache';
 import type { WeaponId } from './types';
+
+type SoundKey =
+  | 'carbine_shot'
+  | 'carbine_reload'
+  | 'shotgun_shot'
+  | 'shotgun_reload'
+  | 'marksman_shot'
+  | 'marksman_reload'
+  | 'weapon_click';
+
+const SOUND_URLS: Record<SoundKey, string> = {
+  carbine_shot: '/audio/carbine_shot.mp3',
+  carbine_reload: '/audio/carbine_reload.mp3',
+  shotgun_shot: '/audio/shotgun_shot.mp3',
+  shotgun_reload: '/audio/shotgun_reload.mp3',
+  marksman_shot: '/audio/marksman_shot.mp3',
+  marksman_reload: '/audio/marksman_reload.mp3',
+  weapon_click: '/audio/weapon_click.mp3',
+};
+
+const decodedBufferCache = new Map<SoundKey, AudioBuffer>();
+let preloadPromise: Promise<void> | null = null;
 
 export class TacticalAudio {
   private ctx: AudioContext | null = null;
@@ -9,15 +32,36 @@ export class TacticalAudio {
 
   public unlock() {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.buildNoiseBuffer();
       this.startAmbientWind();
+      this.preloadSamples();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+  }
+
+  private preloadSamples() {
+    if (!this.ctx || preloadPromise) return;
+    const ctx = this.ctx;
+    preloadPromise = Promise.all(
+      (Object.keys(SOUND_URLS) as SoundKey[]).map(async (key) => {
+        if (decodedBufferCache.has(key)) return;
+        try {
+          const buf = await fetchCachedAssetBuffer(SOUND_URLS[key]);
+          const copy = buf.slice(0);
+          const audioBuf = await ctx.decodeAudioData(copy);
+          decodedBufferCache.set(key, audioBuf);
+        } catch {
+          // Graceful fallback to procedural synth if sample fails to decode
+        }
+      }),
+    ).then(() => {});
   }
 
   public isMuted(): boolean {
@@ -69,14 +113,61 @@ export class TacticalAudio {
     src.start();
   }
 
+  private playBuffer(
+    key: SoundKey,
+    volume: number,
+    playbackRate = 1,
+    lowpassHz?: number,
+  ): boolean {
+    if (!this.ctx) return false;
+    const buffer = decodedBufferCache.get(key);
+    if (!buffer) return false;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = playbackRate;
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = volume;
+
+    if (lowpassHz) {
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = lowpassHz;
+      src.connect(filter);
+      filter.connect(gain);
+    } else {
+      src.connect(gain);
+    }
+
+    gain.connect(this.ctx.destination);
+    src.start();
+    return true;
+  }
+
   public playGunshot(weaponId: WeaponId, volumeScale = 1, distance = 0) {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
-    const t = this.ctx.currentTime;
-    const atten = distance > 0 ? 1 / (1 + distance * 0.048) : 1;
+    if (this.muted || !this.ctx) return;
+    const atten = distance > 0 ? 1 / (1 + distance * 0.044) : 1;
     const vol = Math.min(1, volumeScale * atten);
     if (vol < 0.03) return;
 
-    // Noise transient crack
+    const sampleKey: SoundKey =
+      weaponId === 'shotgun'
+        ? 'shotgun_shot'
+        : weaponId === 'marksman'
+          ? 'marksman_shot'
+          : 'carbine_shot';
+    const rate = 0.96 + Math.random() * 0.08;
+    const cutoff = distance > 12 ? Math.max(700, 3800 - distance * 55) : undefined;
+    const gainMult = weaponId === 'carbine' ? 0.68 : weaponId === 'shotgun' ? 0.78 : 0.82;
+
+    if (this.playBuffer(sampleKey, vol * gainMult, rate, cutoff)) {
+      return;
+    }
+
+    // Procedural fallback before samples finish decoding
+    if (!this.noiseBuffer) return;
+    const t = this.ctx.currentTime;
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
@@ -108,7 +199,6 @@ export class TacticalAudio {
     noise.start(t);
     noise.stop(t + 0.36);
 
-    // Sub-punch body thump
     const osc = this.ctx.createOscillator();
     const oscGain = this.ctx.createGain();
     osc.type = 'triangle';
@@ -132,6 +222,26 @@ export class TacticalAudio {
     oscGain.connect(this.ctx.destination);
     osc.start(t);
     osc.stop(t + 0.25);
+  }
+
+  public playReloadSound(weaponId: WeaponId) {
+    if (this.muted || !this.ctx) return;
+    const key: SoundKey =
+      weaponId === 'shotgun'
+        ? 'shotgun_reload'
+        : weaponId === 'marksman'
+          ? 'marksman_reload'
+          : 'carbine_reload';
+    if (!this.playBuffer(key, 0.48, 0.98 + Math.random() * 0.04)) {
+      this.playReloadClick('start');
+    }
+  }
+
+  public playWeaponSwap() {
+    if (this.muted || !this.ctx) return;
+    if (!this.playBuffer('weapon_click', 0.36, 1.05 + Math.random() * 0.06)) {
+      this.playReloadClick('start');
+    }
   }
 
   public playHitMarker(headshot: boolean, kill: boolean) {
@@ -176,6 +286,9 @@ export class TacticalAudio {
 
   public playReloadClick(stage: 'start' | 'end') {
     if (this.muted || !this.ctx) return;
+    if (stage === 'end' && this.playBuffer('weapon_click', 0.34, 1.18)) {
+      return;
+    }
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -198,7 +311,7 @@ export class TacticalAudio {
   public playFootstep(sprinting: boolean) {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const interval = sprinting ? 0.31 : 0.44;
+    const interval = sprinting ? 0.3 : 0.44;
     if (now - this.lastFootstepTime < interval) return;
     this.lastFootstepTime = now;
 

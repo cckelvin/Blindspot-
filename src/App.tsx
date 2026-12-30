@@ -6,17 +6,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { Gamepad2, Volume2, VolumeX } from 'lucide-react';
 import { MobileControls } from './components/MobileControls';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { StrikeSixEngine } from './game/engine';
 import {
   DIFFICULTY_CONFIGS,
+  MAP_CONFIGS,
+  MAP_ORDER,
   MATCH_TARGET_ROUNDS,
+  MODE_CONFIGS,
+  MODE_ORDER,
   SQUAD_SIZE,
   WEAPONS,
   WEAPON_ORDER,
   type Difficulty,
+  type GameMode,
   type HudSnapshot,
+  type MapId,
   type SquadOrder,
 } from './game/types';
+
+const ORDER_SEQUENCE: SquadOrder[] = ['advance', 'hold', 'regroup'];
 
 function formatTimer(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -69,9 +78,25 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [hud?.damageSeq]);
 
+  const cycleSquadOrder = () => {
+    const current = hud?.squadOrder ?? 'advance';
+    const idx = ORDER_SEQUENCE.indexOf(current);
+    const next = ORDER_SEQUENCE[(idx + 1) % ORDER_SEQUENCE.length];
+    engineRef.current?.setSquadOrder(next);
+  };
+
   const activeWeapon = hud ? WEAPONS[hud.weaponId] : WEAPONS.carbine;
   const activeAmmo = hud ? hud.ammo[hud.weaponId] : { mag: 30, reserve: 150 };
-  const isScoped = !!(hud && hud.phase === 'playing' && hud.playerAlive && hud.weaponId === 'marksman' && hud.ads && !hud.reloading);
+  const activeMap = hud ? MAP_CONFIGS[hud.mapId] : MAP_CONFIGS.outpost;
+  const activeMode = hud ? MODE_CONFIGS[hud.mode] : MODE_CONFIGS.elimination;
+  const isScoped = !!(
+    hud &&
+    hud.phase === 'playing' &&
+    hud.playerAlive &&
+    hud.weaponId === 'marksman' &&
+    hud.ads &&
+    !hud.reloading
+  );
 
   const accuracyPct =
     hud && hud.stats.shotsFired > 0
@@ -79,7 +104,7 @@ export default function App() {
       : 0;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#151412] text-[#f5f2eb]">
+    <div className="relative w-full h-full overflow-hidden overscroll-none touch-manipulation bg-[#151412] text-[#f5f2eb] select-none">
       {/* Isolated Full-Viewport WebGL Canvas Container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full cursor-crosshair" />
 
@@ -108,8 +133,15 @@ export default function App() {
 
       {/* TITLE OVERLAY (Live 3D arena orbiting behind) */}
       {(!hud || hud.phase === 'title') && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-8 md:p-12">
-          {/* Subtle top-left gradient scrim for crisp legibility */}
+        <div
+          className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-5 sm:p-8 md:p-12"
+          style={{
+            paddingTop: 'max(1.25rem, env(safe-area-inset-top))',
+            paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+            paddingLeft: 'max(1.25rem, env(safe-area-inset-left))',
+            paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+          }}
+        >
           <div
             className="pointer-events-none absolute inset-0"
             style={{
@@ -118,37 +150,90 @@ export default function App() {
             }}
           />
 
-          <div className="relative flex items-start justify-between">
-            <div>
+          <div className="relative flex items-start justify-between gap-3">
+            <div className="min-w-0">
               <h1
-                className="font-display text-6xl md:text-8xl font-bold tracking-tight leading-none text-[#f7f3ea]"
+                className="font-display text-5xl sm:text-6xl md:text-8xl font-bold tracking-tight leading-none text-[#f7f3ea]"
                 style={{ textWrap: 'balance' }}
               >
                 Strike 6
               </h1>
-              <p className="mt-2 text-sm md:text-base text-[#e6dfd1]/85 tracking-wide">
-                6 vs 6 Squad Tactical FPS · Desert Outpost
+              <p className="mt-1.5 text-xs sm:text-sm md:text-base text-[#e6dfd1]/85 tracking-wide">
+                6 vs 6 Squad Tactical FPS · {activeMap.label}
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleMute()}
-              className="pointer-events-auto flex items-center justify-center w-11 h-11 rounded-md border border-white/20 bg-[#141310]/75 text-[#f5f2eb] hover:bg-[#24211b] transition-colors cursor-pointer"
-              aria-label={hud?.muted ? 'Unmute audio' : 'Mute audio'}
-            >
-              {hud?.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleMute()}
+                className="pointer-events-auto flex items-center justify-center w-10 h-10 sm:w-11 sm:h-11 rounded-md border border-white/20 bg-[#141310]/75 text-[#f5f2eb] hover:bg-[#24211b] transition-colors cursor-pointer"
+                aria-label={hud?.muted ? 'Unmute audio' : 'Mute audio'}
+              >
+                {hud?.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+              </button>
+            </div>
           </div>
 
-          <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-6">
-            <div className="flex flex-col gap-3 max-w-md">
-              <div className="flex items-center gap-2 text-xs text-[#e6dfd1]/80 font-mono tabular-nums">
-                <span>Alpha Squad: {SQUAD_SIZE}</span>
+          <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4 md:gap-6">
+            <div className="flex flex-col gap-2 sm:gap-2.5 max-w-md">
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[#e6dfd1]/80 font-mono tabular-nums">
+                <span>Alpha: {SQUAD_SIZE}</span>
                 <span aria-hidden="true">·</span>
-                <span>Bravo Squad: {SQUAD_SIZE}</span>
+                <span>Bravo: {SQUAD_SIZE}</span>
                 <span aria-hidden="true">·</span>
-                <span>First to {MATCH_TARGET_ROUNDS}</span>
+                <span>{activeMode.shortLabel}</span>
+              </div>
+
+              {/* Map Picker */}
+              <div
+                className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
+                role="group"
+                aria-label="Map"
+              >
+                {MAP_ORDER.map((mId: MapId) => {
+                  const active = (hud?.mapId ?? 'outpost') === mId;
+                  return (
+                    <button
+                      key={mId}
+                      type="button"
+                      onClick={() => engineRef.current?.setMap(mId)}
+                      className={`px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#38bdf8] text-[#0c1a24] font-semibold'
+                          : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
+                      }`}
+                    >
+                      {MAP_CONFIGS[mId].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Mode Picker */}
+              <div
+                className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
+                role="group"
+                aria-label="Game Mode"
+              >
+                {MODE_ORDER.map((modeId: GameMode) => {
+                  const active = (hud?.mode ?? 'elimination') === modeId;
+                  return (
+                    <button
+                      key={modeId}
+                      type="button"
+                      onClick={() => engineRef.current?.setMode(modeId)}
+                      className={`px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#e5a93c] text-[#171410] font-semibold'
+                          : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
+                      }`}
+                    >
+                      {MODE_CONFIGS[modeId].shortLabel}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Difficulty Segmented Control */}
@@ -164,9 +249,9 @@ export default function App() {
                       key={diff}
                       type="button"
                       onClick={() => engineRef.current?.setDifficulty(diff)}
-                      className={`px-4 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         active
-                          ? 'bg-[#e5a93c] text-[#171410]'
+                          ? 'bg-white/90 text-[#171410] font-semibold'
                           : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
                       }`}
                     >
@@ -176,12 +261,12 @@ export default function App() {
                 })}
               </div>
 
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex items-center gap-3 pt-0.5">
                 <button
                   type="button"
                   disabled={!hud?.modelLoaded}
                   onClick={() => engineRef.current?.startMatch(hud?.difficulty ?? 'standard')}
-                  className="pointer-events-auto px-8 py-3 rounded-md bg-[#e5a93c] text-[#171410] font-display text-xl font-bold tracking-wide hover:bg-[#f0b94f] disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="pointer-events-auto px-7 sm:px-8 py-2.5 sm:py-3 rounded-md bg-[#e5a93c] text-[#171410] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#f0b94f] disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {hud?.modelLoaded ? 'Play Match' : 'Loading Squads...'}
                 </button>
@@ -189,9 +274,12 @@ export default function App() {
                   <span className="text-xs text-[#f0d8a8]/80">{hud.modelError}</span>
                 )}
               </div>
+              <p className="text-[11px] text-[#e6dfd1]/70">
+                {activeMap.subtitle} · {activeMode.description}
+              </p>
             </div>
 
-            <div className="text-xs text-[#e6dfd1]/75 font-mono leading-relaxed">
+            <div className="hidden md:block text-xs text-[#e6dfd1]/75 font-mono leading-relaxed">
               <div>WASD Move · Shift Sprint · Ctrl Crouch · Space Jump</div>
               <div>Mouse Aim &amp; Shoot · Right-Click Aim · R Reload</div>
               <div>1 / 2 / 3 Weapons · Z / X / C Squad Orders · Esc Pause</div>
@@ -203,138 +291,221 @@ export default function App() {
       {/* IN-GAME HUD */}
       {hud && hud.phase === 'playing' && (
         <div className="pointer-events-none absolute inset-0 z-20">
-          {/* Top-Center Scoreboard */}
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 flex items-center gap-4 px-5 py-2 rounded-md bg-[#12110e]/82 border border-white/15">
-            {/* Alpha Squad */}
-            <div className="flex items-center gap-2.5">
-              <div className="flex items-center gap-1" aria-label={`Alpha rounds won: ${hud.alphaRounds}`}>
-                {Array.from({ length: MATCH_TARGET_ROUNDS }).map((_, i) => (
+          {/* Mobile / Touch Controls & Right-Side Look Zone (sits behind top/bottom HUD bars) */}
+          {hud.playerAlive && touchControlsEnabled && (
+            <MobileControls
+              engine={engineRef.current}
+              adsActive={hud.ads}
+              crouching={hud.crouching}
+              invertY={hud.invertY}
+            />
+          )}
+
+          {/* Unified Responsive Top Row — Zero Overlap at 360px+ */}
+          <div
+            className="absolute inset-x-0 top-0 z-30 flex items-start justify-between gap-1.5 sm:gap-3"
+            style={{
+              paddingTop: 'max(0.4rem, env(safe-area-inset-top))',
+              paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+              paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+            }}
+          >
+            {/* Top-Left: Compact Order Cycle Button + Killfeed */}
+            <div className="flex flex-col items-start gap-1 min-w-0 max-w-[132px] sm:max-w-[230px] md:max-w-[270px]">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cycleSquadOrder();
+                }}
+                className="pointer-events-auto flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded bg-[#12110e]/82 border border-white/15 text-[10px] sm:text-xs text-[#e8e1d3] hover:bg-[#24211b] active:bg-[#2f2b23] touch-none cursor-pointer whitespace-nowrap shrink-0"
+                aria-label="Cycle squad order"
+              >
+                <span className="capitalize font-semibold text-[#9ccef0]">{hud.squadOrder}</span>
+                <span className="text-white/30" aria-hidden="true">·</span>
+                <span className="font-mono text-[#e5a93c] tabular-nums">
+                  <span className="sm:hidden">{hud.alphaInCover}c</span>
+                  <span className="hidden sm:inline">{hud.alphaInCover} in cover</span>
+                </span>
+              </button>
+
+              {hud.killFeed.length > 0 && (
+                <div className="flex flex-col gap-0.5 sm:gap-1 max-w-full overflow-hidden">
+                  {hud.killFeed.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className={`feed-entry items-center gap-1 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded bg-[#12110e]/72 text-[10px] sm:text-xs whitespace-nowrap overflow-hidden text-ellipsis ${
+                        idx >= 2 ? 'hidden sm:flex' : 'flex'
+                      }`}
+                    >
+                      <span
+                        className={`truncate ${
+                          entry.killerTeam === 'alpha' ? 'text-[#7dd3fc] font-medium' : 'text-[#fca5a5] font-medium'
+                        }`}
+                      >
+                        {entry.killer}
+                      </span>
+                      <span className="text-[#a89f8d] font-mono text-[9px] sm:text-[10px] shrink-0">
+                        {entry.headshot ? 'HS' : entry.weapon}
+                      </span>
+                      <span
+                        className={`truncate ${
+                          entry.victimTeam === 'alpha' ? 'text-[#7dd3fc]' : 'text-[#fca5a5]'
+                        }`}
+                      >
+                        {entry.victim}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Top-Center: Compact Mode-Aware Scoreboard */}
+            <div className="flex flex-col items-center gap-1 shrink-0">
+              <div className="flex items-center gap-2 sm:gap-3.5 md:gap-4 px-2.5 sm:px-4 md:px-5 py-1 sm:py-1.5 md:py-2 rounded-md bg-[#12110e]/82 border border-white/15">
+                <div className="flex items-center gap-1 sm:gap-2">
+                  {hud.mode === 'elimination' && (
+                    <div
+                      className="hidden sm:flex items-center gap-1"
+                      aria-label={`Alpha rounds won: ${hud.alphaRounds}`}
+                    >
+                      {Array.from({ length: MATCH_TARGET_ROUNDS }).map((_, i) => (
+                        <span
+                          key={i}
+                          className={`w-1.5 h-1.5 md:w-2 md:h-2 rounded-xs ${
+                            i < hud.alphaRounds ? 'bg-[#38bdf8]' : 'bg-white/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span className="hidden md:inline font-display text-lg font-semibold text-[#7dd3fc] tracking-wide">
+                    Alpha
+                  </span>
+                  {hud.mode === 'elimination' && (
+                    <span className="sm:hidden text-[10px] font-mono text-[#7dd3fc] tabular-nums">
+                      {hud.alphaRounds}
+                    </span>
+                  )}
+                  <span className="font-mono text-sm sm:text-base md:text-lg font-semibold tabular-nums text-[#7dd3fc] md:text-white min-w-[1.2ch] text-right">
+                    {hud.mode === 'elimination' ? hud.alphaAlive : hud.alphaScore}
+                  </span>
+                </div>
+
+                <div className="h-5 sm:h-6 w-px bg-white/15" />
+
+                <div className="flex flex-col items-center leading-none min-w-[42px] sm:min-w-[58px] md:min-w-[68px]">
+                  <span className="font-mono text-xs sm:text-sm md:text-base font-semibold tabular-nums text-[#f7f3ea]">
+                    {formatTimer(hud.timeRemaining)}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] md:text-[11px] text-[#cfc7b8] tabular-nums mt-0.5 uppercase">
+                    {hud.mode === 'elimination' ? `R${hud.roundNumber}` : activeMode.shortLabel}
+                  </span>
+                </div>
+
+                <div className="h-5 sm:h-6 w-px bg-white/15" />
+
+                <div className="flex items-center gap-1 sm:gap-2">
+                  <span className="font-mono text-sm sm:text-base md:text-lg font-semibold tabular-nums text-[#f87171] md:text-white min-w-[1.2ch]">
+                    {hud.mode === 'elimination' ? hud.bravoAlive : hud.bravoScore}
+                  </span>
+                  {hud.mode === 'elimination' && (
+                    <span className="sm:hidden text-[10px] font-mono text-[#f87171] tabular-nums">
+                      {hud.bravoRounds}
+                    </span>
+                  )}
+                  <span className="hidden md:inline font-display text-lg font-semibold text-[#f87171] tracking-wide">
+                    Bravo
+                  </span>
+                  {hud.mode === 'elimination' && (
+                    <div
+                      className="hidden sm:flex items-center gap-1"
+                      aria-label={`Bravo rounds won: ${hud.bravoRounds}`}
+                    >
+                      {Array.from({ length: MATCH_TARGET_ROUNDS }).map((_, i) => (
+                        <span
+                          key={i}
+                          className={`w-1.5 h-1.5 md:w-2 md:h-2 rounded-xs ${
+                            i < hud.bravoRounds ? 'bg-[#ef4444]' : 'bg-white/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {hud.mode === 'domination' && (
+                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#12110e]/82 border border-white/15">
                   <span
-                    key={i}
-                    className={`w-2 h-2 rounded-xs ${
-                      i < hud.alphaRounds ? 'bg-[#38bdf8]' : 'bg-white/20'
+                    className={`w-2 h-2 rounded-full ${
+                      hud.captureOwner === 'alpha'
+                        ? 'bg-[#38bdf8]'
+                        : hud.captureOwner === 'bravo'
+                          ? 'bg-[#ef4444]'
+                          : 'bg-[#e5a93c]'
                     }`}
                   />
-                ))}
-              </div>
-              <span className="font-display text-lg font-semibold text-[#7dd3fc] tracking-wide">
-                Alpha
-              </span>
-              <span className="font-mono text-lg font-semibold tabular-nums text-white min-w-[1.2ch] text-right">
-                {hud.alphaAlive}
-              </span>
-            </div>
-
-            <div className="h-6 w-px bg-white/15" />
-
-            {/* Round & Timer */}
-            <div className="flex flex-col items-center leading-tight min-w-[68px]">
-              <span className="font-mono text-base font-semibold tabular-nums text-[#f7f3ea]">
-                {formatTimer(hud.timeRemaining)}
-              </span>
-              <span className="text-[11px] text-[#cfc7b8] tabular-nums">
-                Round {hud.roundNumber}
-              </span>
-            </div>
-
-            <div className="h-6 w-px bg-white/15" />
-
-            {/* Bravo Squad */}
-            <div className="flex items-center gap-2.5">
-              <span className="font-mono text-lg font-semibold tabular-nums text-white min-w-[1.2ch]">
-                {hud.bravoAlive}
-              </span>
-              <span className="font-display text-lg font-semibold text-[#f87171] tracking-wide">
-                Bravo
-              </span>
-              <div className="flex items-center gap-1" aria-label={`Bravo rounds won: ${hud.bravoRounds}`}>
-                {Array.from({ length: MATCH_TARGET_ROUNDS }).map((_, i) => (
-                  <span
-                    key={i}
-                    className={`w-2 h-2 rounded-xs ${
-                      i < hud.bravoRounds ? 'bg-[#ef4444]' : 'bg-white/20'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Top-Left: Kill Feed & Active Squad Order */}
-          <div className="absolute top-4 left-4 flex flex-col gap-2 max-w-[270px]">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#12110e]/76 border border-white/12 text-xs text-[#e8e1d3]">
-              <span className="text-[#9ccef0] font-medium">Order:</span>
-              <span className="capitalize font-medium">{hud.squadOrder}</span>
-              <span className="text-white/30" aria-hidden="true">·</span>
-              <span className="font-mono text-[11px] text-[#e5a93c] tabular-nums">
-                {hud.alphaInCover} in cover
-              </span>
-            </div>
-
-            {hud.killFeed.length > 0 && (
-              <div className="flex flex-col gap-1">
-                {hud.killFeed.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="feed-entry flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#12110e]/72 text-xs whitespace-nowrap"
-                  >
-                    <span
-                      className={
-                        entry.killerTeam === 'alpha' ? 'text-[#7dd3fc] font-medium' : 'text-[#fca5a5] font-medium'
-                      }
-                    >
-                      {entry.killer}
-                    </span>
-                    <span className="text-[#a89f8d] font-mono text-[10px]">
-                      {entry.headshot ? 'HS' : entry.weapon}
-                    </span>
-                    <span
-                      className={
-                        entry.victimTeam === 'alpha' ? 'text-[#7dd3fc]' : 'text-[#fca5a5]'
-                      }
-                    >
-                      {entry.victim}
-                    </span>
+                  <div className="w-16 sm:w-24 h-1.5 rounded-xs bg-white/15 overflow-hidden relative">
+                    <div
+                      className="h-full absolute top-0 left-1/2 transition-all duration-100"
+                      style={{
+                        width: `${Math.abs(hud.captureProgress) * 50}%`,
+                        transform: hud.captureProgress < 0 ? 'translateX(0)' : 'translateX(-100%)',
+                        backgroundColor: hud.captureProgress >= 0 ? '#38bdf8' : '#ef4444',
+                      }}
+                    />
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Top-Right: Tactical Minimap Radar + Mute & Touch XY Toggle */}
-          <div className="absolute top-4 right-4 flex flex-col items-end gap-2">
-            <div className="rounded-md overflow-hidden border border-white/20 bg-[#12110e]/85">
-              <canvas ref={radarRef} width={132} height={156} className="block w-[132px] h-[156px]" />
+                  <span className="text-[9px] font-mono text-[#e6dfd1] uppercase">
+                    {hud.captureOwner ? hud.captureOwner : 'Zone'}
+                  </span>
+                </div>
+              )}
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setTouchControlsEnabled((v) => !v)}
-                className={`pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] cursor-pointer whitespace-nowrap ${
-                  touchControlsEnabled
-                    ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869] font-semibold'
-                    : 'bg-[#12110e]/78 text-[#e6dfd1] border-white/15 hover:bg-[#24211b]'
-                }`}
-                aria-label="Toggle mobile XY touch controls"
-              >
-                <Gamepad2 className="w-3.5 h-3.5" />
-                <span>{touchControlsEnabled ? 'XY On' : 'Touch'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.toggleMute()}
-                className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#12110e]/78 border border-white/15 text-[11px] text-[#e6dfd1] hover:bg-[#24211b] cursor-pointer"
-                aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
-              >
-                {hud.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                <span>{hud.muted ? 'Muted' : 'Sound'}</span>
-              </button>
+
+            {/* Top-Right: Compact Controls + Scaled Radar */}
+            <div className="flex flex-col items-end gap-1 sm:gap-1.5 shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTouchControlsEnabled((v) => !v)}
+                  className={`pointer-events-auto flex items-center justify-center gap-1 w-7 h-7 sm:w-auto sm:h-7 sm:px-2 rounded border text-[11px] cursor-pointer whitespace-nowrap shrink-0 ${
+                    touchControlsEnabled
+                      ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869] font-semibold'
+                      : 'bg-[#12110e]/82 text-[#e6dfd1] border-white/15 hover:bg-[#24211b]'
+                  }`}
+                  aria-label="Toggle mobile XY touch controls"
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{touchControlsEnabled ? 'XY On' : 'Touch'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleMute()}
+                  className="pointer-events-auto flex items-center justify-center gap-1 w-7 h-7 sm:w-auto sm:h-7 sm:px-2 rounded bg-[#12110e]/82 border border-white/15 text-[11px] text-[#e6dfd1] hover:bg-[#24211b] cursor-pointer shrink-0"
+                  aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
+                >
+                  {hud.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">{hud.muted ? 'Muted' : 'Sound'}</span>
+                </button>
+              </div>
+
+              <div className="rounded overflow-hidden border border-white/20 bg-[#12110e]/85">
+                <canvas
+                  ref={radarRef}
+                  width={132}
+                  height={156}
+                  className="block w-[58px] h-[68px] sm:w-[88px] sm:h-[104px] md:w-[124px] md:h-[146px]"
+                />
+              </div>
             </div>
           </div>
 
           {/* Center Dynamic Crosshair & Hitmarker */}
           {hud.playerAlive && !isScoped && (
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
               <div className="relative w-0 h-0">
                 <span
                   className="absolute w-2.5 h-[2px] bg-[#f7f3ea]/90 shadow"
@@ -360,7 +531,7 @@ export default function App() {
           {hud.hitmarkerSeq > 0 && (
             <div
               key={hud.hitmarkerSeq}
-              className="hitmarker-animate pointer-events-none absolute top-1/2 left-1/2"
+              className="hitmarker-animate pointer-events-none absolute top-1/2 left-1/2 z-10"
             >
               <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
                 <path
@@ -379,100 +550,86 @@ export default function App() {
             </div>
           )}
 
-          {/* Pointer-lock / aiming prompt */}
+          {/* Pointer-lock / aiming prompt (desktop only) */}
           {hud.playerAlive && !hud.pointerLocked && !touchControlsEnabled && (
-            <div className="absolute top-[60%] left-1/2 -translate-x-1/2 px-3 py-1 rounded bg-[#12110e]/78 border border-white/15 text-xs text-[#e8e1d3]/90 whitespace-nowrap">
+            <div className="absolute top-[60%] left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded bg-[#12110e]/78 border border-white/15 text-xs text-[#e8e1d3]/90 whitespace-nowrap">
               Click canvas to lock aim (or drag mouse)
             </div>
           )}
 
-          {/* Mobile / Touch XY Controls & Shoot Button */}
-          {hud.playerAlive && touchControlsEnabled && (
-            <MobileControls
-              engine={engineRef.current}
-              adsActive={hud.ads}
-              crouching={hud.crouching}
-              invertY={hud.invertY}
-            />
-          )}
-
-          {/* Spectating Bar when player is eliminated */}
+          {/* Spectating / Respawning Bar when player is eliminated */}
           {!hud.playerAlive && (
-            <div className="absolute bottom-20 left-1/2 -translate-x-1/2 flex items-center gap-4 px-5 py-2.5 rounded-md bg-[#12110e]/88 border border-white/20">
-              <div className="text-sm text-[#f0eae0]">
-                Down · Watching{' '}
-                <span className="text-[#7dd3fc] font-medium">
-                  {hud.spectateName ?? 'Squad'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.skipSpectateRound()}
-                className="pointer-events-auto px-3 py-1 text-xs font-medium rounded bg-[#e5a93c] text-[#171410] hover:bg-[#f0b94f] cursor-pointer whitespace-nowrap"
-              >
-                Finish Round
-              </button>
-            </div>
-          )}
-
-          {/* Bottom-Left: Health & Armor */}
-          {hud.playerAlive && (
-            <div className="absolute bottom-5 left-5 flex flex-col gap-1.5 min-w-[210px] px-4 py-3 rounded-md bg-[#12110e]/82 border border-white/15">
-              <div className="flex items-baseline justify-between">
-                <span className="text-xs text-[#c7bfb0]">Health</span>
-                <span
-                  className={`font-display text-3xl font-bold leading-none tabular-nums ${
-                    hud.hp <= 30 ? 'text-[#f87171]' : 'text-[#f7f3ea]'
-                  }`}
-                >
-                  {hud.hp}
-                </span>
-              </div>
-              <div className="h-2 w-full rounded-xs bg-white/12 overflow-hidden">
-                <div
-                  className="h-full transition-transform duration-100 origin-left"
-                  style={{
-                    transform: `scaleX(${Math.max(0, hud.hp / hud.maxHp)})`,
-                    backgroundColor: hud.hp <= 30 ? '#ef4444' : '#e5a93c',
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-[#9ccef0] pt-0.5">
-                <span>Armor</span>
-                <span className="font-mono tabular-nums">{hud.armor}</span>
-              </div>
-              <div className="h-1 w-full rounded-xs bg-white/10 overflow-hidden">
-                <div
-                  className="h-full bg-[#38bdf8] transition-transform duration-100 origin-left"
-                  style={{ transform: `scaleX(${Math.max(0, hud.armor / hud.maxArmor)})` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Bottom-Right: Active Weapon & Ammo */}
-          {hud.playerAlive && (
-            <div className="absolute bottom-5 right-5 flex flex-col items-end gap-2 px-4 py-3 rounded-md bg-[#12110e]/82 border border-white/15 min-w-[210px]">
-              <div className="flex items-baseline gap-2 w-full justify-between">
-                <span className="text-xs text-[#c7bfb0]">{activeWeapon.name}</span>
-                <div className="font-mono tabular-nums flex items-baseline gap-1">
-                  <span className="text-2xl font-semibold text-[#f7f3ea] leading-none">
-                    {activeAmmo.mag}
-                  </span>
-                  <span className="text-xs text-[#9c9484]">/ {activeAmmo.reserve}</span>
+            <div
+              className="absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-3.5 sm:px-5 py-2 rounded-md bg-[#12110e]/88 border border-white/20 max-w-[92vw]"
+              style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+            >
+              {hud.mode !== 'elimination' && hud.respawnTimer > 0 ? (
+                <div className="text-xs sm:text-sm text-[#f0eae0] font-mono tabular-nums whitespace-nowrap">
+                  Respawning in <span className="text-[#e5a93c] font-bold">{Math.ceil(hud.respawnTimer)}s</span>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="text-xs sm:text-sm text-[#f0eae0] truncate">
+                    Down ·{' '}
+                    <span className="text-[#7dd3fc] font-medium">
+                      {hud.spectateName ?? 'Squad'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.skipSpectateRound()}
+                    className="pointer-events-auto px-2.5 sm:px-3 py-1 text-xs font-medium rounded bg-[#e5a93c] text-[#171410] hover:bg-[#f0b94f] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Finish Round
+                  </button>
+                </>
+              )}
+            </div>
+          )}
 
-              {hud.reloading && (
-                <div className="w-full h-1 rounded-xs bg-white/12 overflow-hidden">
+          {/* Slim Unified Bottom Bar (Mobile or when Touch Controls are ON) */}
+          {hud.playerAlive && (
+            <div
+              className={`${
+                touchControlsEnabled ? 'flex' : 'flex md:hidden'
+              } absolute inset-x-0 bottom-0 z-30 items-center justify-between gap-2`}
+              style={{
+                paddingBottom: 'max(0.35rem, env(safe-area-inset-bottom))',
+                paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+                paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+              }}
+            >
+              {/* Compact HP / Armor */}
+              <div className="flex flex-col gap-0.5 px-2 py-1 rounded bg-[#12110e]/84 border border-white/15 w-[96px] sm:w-[126px] shrink-0">
+                <div className="flex items-baseline justify-between leading-none">
+                  <span className="text-[9px] font-mono text-[#c7bfb0]">HP</span>
+                  <span
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      hud.hp <= 30 ? 'text-[#f87171]' : 'text-[#f7f3ea]'
+                    }`}
+                  >
+                    {hud.hp}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-xs bg-white/12 overflow-hidden">
                   <div
-                    className="h-full bg-[#e5a93c] origin-left"
-                    style={{ transform: `scaleX(${hud.reloadProgress})` }}
+                    className="h-full origin-left transition-transform duration-100"
+                    style={{
+                      transform: `scaleX(${Math.max(0, hud.hp / hud.maxHp)})`,
+                      backgroundColor: hud.hp <= 30 ? '#ef4444' : '#e5a93c',
+                    }}
                   />
                 </div>
-              )}
+                <div className="h-1 w-full rounded-xs bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-[#38bdf8] origin-left transition-transform duration-100"
+                    style={{ transform: `scaleX(${Math.max(0, hud.armor / hud.maxArmor)})` }}
+                  />
+                </div>
+              </div>
 
-              <div className="flex items-center gap-1.5 w-full justify-end">
+              {/* Compact Weapon Slot Switcher */}
+              <div className="flex items-center gap-1 p-0.5 rounded bg-[#12110e]/84 border border-white/15 shrink-0">
                 {WEAPON_ORDER.map((wId) => {
                   const spec = WEAPONS[wId];
                   const active = hud.weaponId === wId;
@@ -480,60 +637,167 @@ export default function App() {
                     <button
                       key={wId}
                       type="button"
-                      onClick={() => engineRef.current?.selectWeapon(wId)}
-                      className={`pointer-events-auto px-2 py-0.5 text-[11px] font-mono rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        engineRef.current?.selectWeapon(wId);
+                      }}
+                      className={`pointer-events-auto h-7 min-w-[28px] px-1.5 sm:px-2 text-[10px] font-mono rounded transition-colors touch-none cursor-pointer whitespace-nowrap ${
                         active
                           ? 'bg-[#e5a93c] text-[#171410] font-semibold'
-                          : 'bg-white/10 text-[#c9c2b4] hover:bg-white/20'
+                          : 'text-[#c9c2b4] hover:bg-white/15 active:bg-white/25'
                       }`}
+                      aria-label={`Select ${spec.name}`}
                     >
-                      {spec.slot} {spec.shortName}
+                      <span className="sm:hidden">{spec.slot}</span>
+                      <span className="hidden sm:inline">{spec.slot} {spec.shortName}</span>
                     </button>
                   );
                 })}
               </div>
+
+              {/* Compact Ammo */}
+              <div className="flex flex-col items-end gap-0.5 px-2 py-1 rounded bg-[#12110e]/84 border border-white/15 w-[86px] sm:w-[116px] shrink-0">
+                <div className="flex items-baseline gap-1 font-mono tabular-nums leading-none">
+                  <span className="text-xs sm:text-sm font-bold text-[#f7f3ea]">
+                    {activeAmmo.mag}
+                  </span>
+                  <span className="text-[10px] text-[#9c9484]">/{activeAmmo.reserve}</span>
+                </div>
+                {hud.reloading ? (
+                  <div className="w-full h-1 rounded-xs bg-white/12 overflow-hidden">
+                    <div
+                      className="h-full bg-[#e5a93c] origin-left"
+                      style={{ transform: `scaleX(${hud.reloadProgress})` }}
+                    />
+                  </div>
+                ) : (
+                  <span className="text-[9px] text-[#c7bfb0] truncate max-w-full leading-none">
+                    {activeWeapon.shortName}
+                  </span>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Bottom-Center: Compact Squad Orders Bar */}
-          {hud.playerAlive && (
-            <div className="absolute bottom-5 left-1/2 -translate-x-1/2 hidden md:flex items-center gap-1 p-1 rounded-md bg-[#12110e]/78 border border-white/12">
-              {([
-                { id: 'advance', key: 'Z', label: 'Advance' },
-                { id: 'hold', key: 'X', label: 'Hold' },
-                { id: 'regroup', key: 'C', label: 'Regroup' },
-              ] as Array<{ id: SquadOrder; key: string; label: string }>).map((o) => {
-                const active = hud.squadOrder === o.id;
-                return (
-                  <button
-                    key={o.id}
-                    type="button"
-                    onClick={() => engineRef.current?.setSquadOrder(o.id)}
-                    className={`pointer-events-auto px-3 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-[#38bdf8] text-[#0c1a24] font-semibold'
-                        : 'text-[#d9d2c4] hover:bg-white/10'
+          {/* Spacious Desktop Bottom Cards (hidden on mobile & when Touch Controls are ON) */}
+          {hud.playerAlive && !touchControlsEnabled && (
+            <>
+              <div className="hidden md:flex absolute bottom-5 left-5 z-30 flex-col gap-1.5 min-w-[210px] px-4 py-3 rounded-md bg-[#12110e]/82 border border-white/15">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-xs text-[#c7bfb0]">Health</span>
+                  <span
+                    className={`font-display text-3xl font-bold leading-none tabular-nums ${
+                      hud.hp <= 30 ? 'text-[#f87171]' : 'text-[#f7f3ea]'
                     }`}
                   >
-                    {o.key} {o.label}
-                  </button>
-                );
-              })}
-            </div>
+                    {hud.hp}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-xs bg-white/12 overflow-hidden">
+                  <div
+                    className="h-full transition-transform duration-100 origin-left"
+                    style={{
+                      transform: `scaleX(${Math.max(0, hud.hp / hud.maxHp)})`,
+                      backgroundColor: hud.hp <= 30 ? '#ef4444' : '#e5a93c',
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[#9ccef0] pt-0.5">
+                  <span>Armor</span>
+                  <span className="font-mono tabular-nums">{hud.armor}</span>
+                </div>
+                <div className="h-1 w-full rounded-xs bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-[#38bdf8] transition-transform duration-100 origin-left"
+                    style={{ transform: `scaleX(${Math.max(0, hud.armor / hud.maxArmor)})` }}
+                  />
+                </div>
+              </div>
+
+              <div className="hidden md:flex absolute bottom-5 left-1/2 -translate-x-1/2 z-30 items-center gap-1 p-1 rounded-md bg-[#12110e]/78 border border-white/12">
+                {([
+                  { id: 'advance', key: 'Z', label: 'Advance' },
+                  { id: 'hold', key: 'X', label: 'Hold' },
+                  { id: 'regroup', key: 'C', label: 'Regroup' },
+                ] as Array<{ id: SquadOrder; key: string; label: string }>).map((o) => {
+                  const active = hud.squadOrder === o.id;
+                  return (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => engineRef.current?.setSquadOrder(o.id)}
+                      className={`pointer-events-auto px-3 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#38bdf8] text-[#0c1a24] font-semibold'
+                          : 'text-[#d9d2c4] hover:bg-white/10'
+                      }`}
+                    >
+                      {o.key} {o.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:flex absolute bottom-5 right-5 z-30 flex-col items-end gap-2 px-4 py-3 rounded-md bg-[#12110e]/82 border border-white/15 min-w-[210px]">
+                <div className="flex items-baseline gap-2 w-full justify-between">
+                  <span className="text-xs text-[#c7bfb0]">{activeWeapon.name}</span>
+                  <div className="font-mono tabular-nums flex items-baseline gap-1">
+                    <span className="text-2xl font-semibold text-[#f7f3ea] leading-none">
+                      {activeAmmo.mag}
+                    </span>
+                    <span className="text-xs text-[#9c9484]">/ {activeAmmo.reserve}</span>
+                  </div>
+                </div>
+
+                {hud.reloading && (
+                  <div className="w-full h-1 rounded-xs bg-white/12 overflow-hidden">
+                    <div
+                      className="h-full bg-[#e5a93c] origin-left"
+                      style={{ transform: `scaleX(${hud.reloadProgress})` }}
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5 w-full justify-end">
+                  {WEAPON_ORDER.map((wId) => {
+                    const spec = WEAPONS[wId];
+                    const active = hud.weaponId === wId;
+                    return (
+                      <button
+                        key={wId}
+                        type="button"
+                        onClick={() => engineRef.current?.selectWeapon(wId)}
+                        className={`pointer-events-auto px-2 py-0.5 text-[11px] font-mono rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#e5a93c] text-[#171410] font-semibold'
+                            : 'bg-white/10 text-[#c9c2b4] hover:bg-white/20'
+                        }`}
+                      >
+                        {spec.slot} {spec.shortName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}
 
       {/* PAUSE OVERLAY */}
       {hud?.phase === 'paused' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0f0e0c]/75">
-          <div className="w-[340px] max-w-[90vw] p-6 rounded-md bg-[#1a1814] border border-white/15 flex flex-col gap-5">
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#0f0e0c]/75">
+          <div className="w-[340px] max-w-[92vw] p-5 sm:p-6 rounded-md bg-[#1a1814] border border-white/15 flex flex-col gap-4 sm:gap-5">
             <div>
-              <h2 className="font-display text-4xl font-bold text-[#f7f3ea] leading-none">
+              <h2 className="font-display text-3xl sm:text-4xl font-bold text-[#f7f3ea] leading-none">
                 Paused
               </h2>
               <p className="mt-1 text-xs text-[#bfb6a4] font-mono tabular-nums">
-                Round {hud.roundNumber} · Alpha {hud.alphaRounds} – {hud.bravoRounds} Bravo
+                {activeMap.shortLabel} · {activeMode.shortLabel} ·{' '}
+                {hud.mode === 'elimination'
+                  ? `R${hud.roundNumber} (${hud.alphaRounds}–${hud.bravoRounds})`
+                  : `${hud.alphaScore}–${hud.bravoScore}`}
               </p>
             </div>
             <div className="flex flex-col gap-2">
@@ -565,42 +829,45 @@ export default function App() {
 
       {/* ROUND END / MATCH END OVERLAY */}
       {hud && (hud.phase === 'roundEnd' || hud.phase === 'matchEnd') && hud.roundSummary && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0f0e0c]/78">
-          <div className="w-[420px] max-w-[92vw] p-7 rounded-md bg-[#1a1814] border border-white/15 flex flex-col gap-5">
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#0f0e0c]/78">
+          <div className="w-[420px] max-w-[92vw] p-5 sm:p-7 rounded-md bg-[#1a1814] border border-white/15 flex flex-col gap-4 sm:gap-5">
             <div>
               <p className="text-xs text-[#bfb6a4] font-mono tabular-nums">
+                {activeMap.shortLabel} · {activeMode.shortLabel} ·{' '}
                 {hud.phase === 'matchEnd'
-                  ? `Final Score · Alpha ${hud.alphaRounds} – ${hud.bravoRounds} Bravo`
+                  ? hud.mode === 'elimination'
+                    ? `Alpha ${hud.alphaRounds} – ${hud.bravoRounds} Bravo`
+                    : `Alpha ${hud.alphaScore} – ${hud.bravoScore} Bravo`
                   : `Round ${hud.roundSummary.roundNumber} Complete`}
               </p>
               <h2
-                className={`mt-1 font-display text-5xl font-bold leading-none ${
+                className={`mt-1 font-display text-4xl sm:text-5xl font-bold leading-none ${
                   hud.roundSummary.winner === 'alpha' ? 'text-[#7dd3fc]' : 'text-[#f87171]'
                 }`}
               >
                 {hud.phase === 'matchEnd'
-                  ? hud.alphaRounds > hud.bravoRounds
+                  ? hud.roundSummary.winner === 'alpha'
                     ? 'Victory'
                     : 'Defeat'
                   : hud.roundSummary.winner === 'alpha'
                     ? 'Round Won'
                     : 'Round Lost'}
               </h2>
-              <p className="mt-1.5 text-sm text-[#d9d2c4]">{hud.roundSummary.reason}</p>
+              <p className="mt-1.5 text-xs sm:text-sm text-[#d9d2c4]">{hud.roundSummary.reason}</p>
             </div>
 
             <div className="grid grid-cols-3 gap-3 py-3 border-y border-white/12 font-mono tabular-nums">
               <div>
-                <div className="text-[11px] text-[#9e9585]">Eliminations</div>
-                <div className="text-2xl font-semibold text-white">{hud.stats.eliminations}</div>
+                <div className="text-[10px] sm:text-[11px] text-[#9e9585]">Eliminations</div>
+                <div className="text-xl sm:text-2xl font-semibold text-white">{hud.stats.eliminations}</div>
               </div>
               <div>
-                <div className="text-[11px] text-[#9e9585]">Headshots</div>
-                <div className="text-2xl font-semibold text-[#e5a93c]">{hud.stats.headshots}</div>
+                <div className="text-[10px] sm:text-[11px] text-[#9e9585]">Headshots</div>
+                <div className="text-xl sm:text-2xl font-semibold text-[#e5a93c]">{hud.stats.headshots}</div>
               </div>
               <div>
-                <div className="text-[11px] text-[#9e9585]">Accuracy</div>
-                <div className="text-2xl font-semibold text-white">{accuracyPct}%</div>
+                <div className="text-[10px] sm:text-[11px] text-[#9e9585]">Accuracy</div>
+                <div className="text-xl sm:text-2xl font-semibold text-white">{accuracyPct}%</div>
               </div>
             </div>
 

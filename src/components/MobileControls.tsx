@@ -9,7 +9,7 @@ interface MobileControlsProps {
   invertY: boolean;
 }
 
-const PAD_RADIUS = 44;
+const PAD_RADIUS = 30;
 
 export function MobileControls({
   engine,
@@ -28,7 +28,11 @@ export function MobileControls({
   const lookPointerId = useRef<number | null>(null);
   const lastLookPos = useRef({ x: 0, y: 0 });
 
+  const shootPointerId = useRef<number | null>(null);
+
   const onStickDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stickPointerId.current !== null) return;
+    e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
@@ -53,7 +57,6 @@ export function MobileControls({
     setKnob({ x: nx * PAD_RADIUS, y: ny * PAD_RADIUS });
 
     if (xyMode === 'move') {
-      // +X = right, -Y screen = forward
       engine?.setTouchMove(nx, -ny);
     } else {
       const ddx = clientX - lastStickPos.current.x;
@@ -86,9 +89,10 @@ export function MobileControls({
     engine?.setTouchMove(0, 0);
   };
 
-  // Full right-side drag-to-aim touch zone
   const onLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerId.current !== null) return;
+    if (e.pointerId === stickPointerId.current || e.pointerId === shootPointerId.current) return;
+    e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     lookPointerId.current = e.pointerId;
@@ -97,6 +101,7 @@ export function MobileControls({
 
   const onLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerId.current !== e.pointerId) return;
+    e.preventDefault();
     e.stopPropagation();
     const dx = e.clientX - lastLookPos.current.x;
     const dy = e.clientY - lastLookPos.current.y;
@@ -110,23 +115,29 @@ export function MobileControls({
   };
 
   const onShootDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
     e.stopPropagation();
+    if (shootPointerId.current !== null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    shootPointerId.current = e.pointerId;
     setShooting(true);
     engine?.setTouchFiring(true);
   };
 
   const onShootUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (shootPointerId.current !== e.pointerId) return;
+    e.preventDefault();
     e.stopPropagation();
+    shootPointerId.current = null;
     setShooting(false);
     engine?.setTouchFiring(false);
   };
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-30">
-      {/* Right-side invisible touch-look drag area */}
+    <div className="pointer-events-none absolute inset-0 select-none">
+      {/* Right-side invisible touch-look drag area behind HUD controls */}
       <div
-        className="pointer-events-auto absolute top-24 right-0 bottom-24 left-[42%] touch-none"
+        className="pointer-events-auto absolute top-16 right-0 bottom-14 left-[36%] z-0 touch-none"
         onPointerDown={onLookDown}
         onPointerMove={onLookMove}
         onPointerUp={onLookUp}
@@ -134,26 +145,40 @@ export function MobileControls({
         aria-label="Touch aim area"
       />
 
-      {/* Bottom-Left: XY Control Toggle + Virtual XY Thumbstick */}
-      <div className="pointer-events-auto fixed bottom-24 left-4 flex flex-col items-start gap-2.5">
-        <div className="flex items-center gap-1.5">
+      {/* Bottom-Left: Compact XY Toggle + Virtual XY Thumbstick */}
+      <div
+        className="pointer-events-auto absolute z-20 flex flex-col items-start gap-1.5"
+        style={{
+          left: 'max(0.5rem, env(safe-area-inset-left))',
+          bottom: 'calc(3.25rem + env(safe-area-inset-bottom))',
+        }}
+      >
+        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={toggleXyMode}
-            className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-mono font-semibold transition-colors cursor-pointer touch-none whitespace-nowrap ${
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              toggleXyMode();
+            }}
+            className={`h-7 px-2 rounded border text-[10px] font-mono font-semibold leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
               xyMode === 'move'
                 ? 'bg-[#38bdf8] text-[#0c1a24] border-[#7dd3fc]'
                 : 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
             }`}
           >
-            XY: {xyMode === 'move' ? 'Move' : 'Aim'}
+            XY:{xyMode === 'move' ? 'Move' : 'Aim'}
           </button>
           <button
             type="button"
-            onClick={() => engine?.toggleInvertY()}
-            className={`min-h-[38px] px-2.5 py-1.5 rounded-md border text-xs font-mono transition-colors cursor-pointer touch-none whitespace-nowrap ${
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              engine?.toggleInvertY();
+            }}
+            className={`h-7 px-1.5 rounded border text-[10px] font-mono leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
               invertY
-                ? 'bg-[#e5a93c]/90 text-[#171410] border-[#f0c869]'
+                ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
                 : 'bg-[#12110e]/82 text-[#e6dfd1] border-white/20'
             }`}
           >
@@ -162,32 +187,30 @@ export function MobileControls({
         </div>
 
         <div
-          className="relative w-[124px] h-[124px] rounded-full border border-white/25 bg-[#12110e]/68 touch-none flex items-center justify-center"
+          className="relative w-[92px] h-[92px] rounded-full border border-white/25 bg-[#12110e]/64 touch-none flex items-center justify-center"
           onPointerDown={onStickDown}
           onPointerMove={onStickMove}
           onPointerUp={onStickUp}
           onPointerCancel={onStickUp}
           aria-label={xyMode === 'move' ? 'XY movement joystick' : 'XY aim joystick'}
         >
-          {/* Subtle X / Y guide crosshairs */}
-          <div className="pointer-events-none absolute w-[88px] h-px bg-white/15" />
-          <div className="pointer-events-none absolute h-[88px] w-px bg-white/15" />
-          <span className="pointer-events-none absolute top-1.5 text-[10px] font-mono text-white/55">
+          <div className="pointer-events-none absolute w-[64px] h-px bg-white/15" />
+          <div className="pointer-events-none absolute h-[64px] w-px bg-white/15" />
+          <span className="pointer-events-none absolute top-1 text-[8px] font-mono text-white/50 leading-none">
             Y+
           </span>
-          <span className="pointer-events-none absolute bottom-1.5 text-[10px] font-mono text-white/55">
+          <span className="pointer-events-none absolute bottom-1 text-[8px] font-mono text-white/50 leading-none">
             Y-
           </span>
-          <span className="pointer-events-none absolute left-2 text-[10px] font-mono text-white/55">
+          <span className="pointer-events-none absolute left-1.5 text-[8px] font-mono text-white/50 leading-none">
             X-
           </span>
-          <span className="pointer-events-none absolute right-2 text-[10px] font-mono text-white/55">
+          <span className="pointer-events-none absolute right-1.5 text-[8px] font-mono text-white/50 leading-none">
             X+
           </span>
 
-          {/* Thumb Nub */}
           <div
-            className={`pointer-events-none w-12 h-12 rounded-full border-2 shadow-lg transition-colors ${
+            className={`pointer-events-none w-9 h-9 rounded-full border-2 ${
               xyMode === 'move'
                 ? 'bg-[#38bdf8]/45 border-[#7dd3fc]'
                 : 'bg-[#e5a93c]/45 border-[#f0c869]'
@@ -199,35 +222,55 @@ export function MobileControls({
         </div>
       </div>
 
-      {/* Bottom-Right: Dedicated Shooting Button + Tactical Action Buttons */}
-      <div className="pointer-events-auto fixed bottom-24 right-4 flex items-end gap-3">
-        <div className="flex flex-col gap-2">
+      {/* Bottom-Right: Compact Shoot Button + Tactical Mini-Buttons */}
+      <div
+        className="pointer-events-auto absolute z-20 flex items-end gap-1.5"
+        style={{
+          right: 'max(0.5rem, env(safe-area-inset-right))',
+          bottom: 'calc(3.25rem + env(safe-area-inset-bottom))',
+        }}
+      >
+        <div className="flex flex-col gap-1">
           <button
             type="button"
-            onClick={() => engine?.triggerTouchReload()}
-            className="min-w-[54px] min-h-[44px] px-3 rounded-md border border-white/25 bg-[#12110e]/80 text-xs font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              engine?.triggerTouchReload();
+            }}
+            className="w-10 h-7 rounded border border-white/25 bg-[#12110e]/80 text-[10px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap"
+            aria-label="Reload"
           >
             R
           </button>
           <button
             type="button"
-            onClick={() => engine?.setTouchCrouch(!crouching)}
-            className={`min-w-[54px] min-h-[44px] px-2.5 rounded-md border text-[11px] font-mono font-semibold touch-none cursor-pointer ${
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              engine?.setTouchCrouch(!crouching);
+            }}
+            className={`w-10 h-7 rounded border text-[10px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap ${
               crouching
                 ? 'bg-[#38bdf8] text-[#0c1a24] border-[#7dd3fc]'
                 : 'bg-[#12110e]/80 text-[#f5f2eb] border-white/25'
             }`}
+            aria-label="Toggle crouch"
           >
-            Crouch
+            Cr
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-2.5">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => engine?.setTouchAds(!adsActive)}
-              className={`min-w-[56px] min-h-[44px] px-2.5 rounded-md border text-xs font-mono font-semibold touch-none cursor-pointer ${
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                engine?.setTouchAds(!adsActive);
+              }}
+              className={`h-7 px-2 rounded border text-[10px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap shrink-0 ${
                 adsActive
                   ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
                   : 'bg-[#12110e]/80 text-[#f5f2eb] border-white/25'
@@ -237,29 +280,32 @@ export function MobileControls({
             </button>
             <button
               type="button"
-              onClick={() => engine?.triggerTouchJump()}
-              className="min-w-[56px] min-h-[44px] px-2.5 rounded-md border border-white/25 bg-[#12110e]/80 text-xs font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                engine?.triggerTouchJump();
+              }}
+              className="h-7 px-2 rounded border border-white/25 bg-[#12110e]/80 text-[10px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap shrink-0"
             >
               Jump
             </button>
           </div>
 
-          {/* Primary Shooting Button */}
           <button
             type="button"
             onPointerDown={onShootDown}
             onPointerUp={onShootUp}
             onPointerCancel={onShootUp}
             onContextMenu={(e) => e.preventDefault()}
-            className={`w-[84px] h-[84px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
+            className={`w-[58px] h-[58px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
               shooting
                 ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
                 : 'bg-[#b91c1c]/88 border-[#f87171] text-[#fff5f5]'
             }`}
             aria-label="Shoot weapon"
           >
-            <Crosshair className="w-7 h-7" />
-            <span className="font-display text-sm font-bold tracking-wider uppercase leading-none">
+            <Crosshair className="w-5 h-5" />
+            <span className="font-display text-[10px] font-bold tracking-wider uppercase leading-none">
               Shoot
             </span>
           </button>
