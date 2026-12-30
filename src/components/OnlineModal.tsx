@@ -261,7 +261,7 @@ export function OnlineModal({
         {tursoReady === false && (
           <div className="mx-4 sm:mx-5 mt-3 px-3 py-2 rounded bg-[#e5a93c]/12 border border-[#e5a93c]/35 text-[11px] text-[#f0d8a8] leading-relaxed">
             Turso DB is waiting for credentials. Add <span className="font-mono">TURSO_DATABASE_URL</span> and{' '}
-            <span className="font-mono">TURSO_AUTH_TOKEN</span> in Settings &rarr; Secrets to enable user accounts and online stats.
+            <span className="font-mono">TURSO_AUTH_TOKEN</span> in Vercel Environment Variables (or Settings &rarr; Secrets) to enable accounts and online stats.
           </div>
         )}
 

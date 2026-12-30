@@ -136,11 +136,28 @@ export type ServerEvent =
     }
   | { type: 'player:respawned'; userId: string; x: number; y: number; z: number; yaw: number; hp: number };
 
+async function safeParseJson<T>(res: Response): Promise<T | null> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 // API helpers (Bearer token kept strictly in JS memory, never localStorage)
 export async function apiHealth(): Promise<{ ok: boolean; tursoConfigured: boolean; onlineRooms: number }> {
-  const res = await fetch('/api/health');
-  if (!res.ok) throw new Error('Server unavailable');
-  return (await res.json()) as { ok: boolean; tursoConfigured: boolean; onlineRooms: number };
+  const res = await fetch('/api/health', { cache: 'no-store' });
+  const data = await safeParseJson<{ ok?: boolean; tursoConfigured?: boolean; onlineRooms?: number }>(res);
+  if (!res.ok || !data) throw new Error('API endpoint unavailable.');
+  return {
+    ok: Boolean(data.ok),
+    tursoConfigured: Boolean(data.tursoConfigured),
+    onlineRooms: Number(data.onlineRooms ?? 0),
+  };
 }
 
 export async function apiRegister(params: {
@@ -152,8 +169,12 @@ export async function apiRegister(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+    cache: 'no-store',
   });
-  const data = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
+  const data = await safeParseJson<{ token?: string; user?: UserProfile; error?: string }>(res);
+  if (!data) {
+    throw new Error('Registration API returned an invalid response. Check Vercel serverless /api deployment.');
+  }
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Registration failed.');
   }
@@ -168,8 +189,12 @@ export async function apiLogin(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+    cache: 'no-store',
   });
-  const data = (await res.json()) as { token?: string; user?: UserProfile; error?: string };
+  const data = await safeParseJson<{ token?: string; user?: UserProfile; error?: string }>(res);
+  if (!data) {
+    throw new Error('Sign-in API returned an invalid response. Check Vercel serverless /api deployment.');
+  }
   if (!res.ok || !data.token || !data.user) {
     throw new Error(data.error || 'Sign in failed.');
   }
@@ -181,14 +206,15 @@ export async function apiGetMe(
 ): Promise<{ user: UserProfile; recentMatches: RecentMatchRecord[] }> {
   const res = await fetch('/api/auth/me', {
     headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
   });
-  const data = (await res.json()) as {
+  const data = await safeParseJson<{
     user?: UserProfile;
     recentMatches?: RecentMatchRecord[];
     error?: string;
-  };
-  if (!res.ok || !data.user) {
-    throw new Error(data.error || 'Session expired.');
+  }>(res);
+  if (!data || !res.ok || !data.user) {
+    throw new Error(data?.error || 'Session expired.');
   }
   return { user: data.user, recentMatches: data.recentMatches ?? [] };
 }
@@ -197,9 +223,9 @@ export async function apiGetLeaderboard(): Promise<{
   tursoConfigured: boolean;
   players: UserProfile[];
 }> {
-  const res = await fetch('/api/leaderboard');
-  const data = (await res.json()) as { tursoConfigured?: boolean; players?: UserProfile[]; error?: string };
-  if (!res.ok) throw new Error(data.error || 'Failed to load leaderboard.');
+  const res = await fetch('/api/leaderboard', { cache: 'no-store' });
+  const data = await safeParseJson<{ tursoConfigured?: boolean; players?: UserProfile[]; error?: string }>(res);
+  if (!data || !res.ok) throw new Error(data?.error || 'Failed to load leaderboard.');
   return { tursoConfigured: Boolean(data.tursoConfigured), players: data.players ?? [] };
 }
 

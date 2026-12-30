@@ -4,11 +4,16 @@ import type { NextFunction, Request, Response } from 'express';
 
 const scrypt = promisify(scryptCb);
 
-// Read SESSION_SECRET from env; fall back to an ephemeral random secret in memory if unset
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : randomBytes(32).toString('hex');
+// Read SESSION_SECRET (or AUTH_SECRET) from env; fall back to an ephemeral random secret in memory if unset
+const FALLBACK_SECRET = randomBytes(32).toString('hex');
+
+function getSessionSecret(): string {
+  const candidates = [process.env.SESSION_SECRET, process.env.AUTH_SECRET];
+  for (const val of candidates) {
+    if (val && val.trim().length >= 16) return val.trim();
+  }
+  return FALLBACK_SECRET;
+}
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
@@ -44,7 +49,7 @@ function base64UrlEncode(input: string): string {
 }
 
 function signPayload(encodedPayload: string): string {
-  return createHmac('sha256', SESSION_SECRET).update(encodedPayload).digest('base64url');
+  return createHmac('sha256', getSessionSecret()).update(encodedPayload).digest('base64url');
 }
 
 export function createSessionToken(userId: string, username: string): string {

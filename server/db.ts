@@ -2,24 +2,9 @@ import { createClient, type Client } from '@libsql/client';
 import { randomUUID } from 'node:crypto';
 
 let clientInstance: Client | null = null;
+let lastResolvedUrl = '';
+let lastResolvedToken = '';
 let initPromise: Promise<boolean> | null = null;
-
-export interface DbUserRow {
-  user_id: string;
-  username: string;
-  email: string | null;
-  password_hash: string;
-  rank_title: string;
-  xp: number;
-  kills: number;
-  deaths: number;
-  headshots: number;
-  wins: number;
-  losses: number;
-  matches_played: number;
-  created_at: number;
-  last_login_at: number;
-}
 
 export interface PublicUserProfile {
   user_id: string;
@@ -35,17 +20,84 @@ export interface PublicUserProfile {
   created_at: number;
 }
 
+export interface ResolvedTursoConfig {
+  url: string;
+  authToken?: string;
+  source: string;
+}
+
+/**
+ * Resolves Turso credentials from standard or Vercel-prefixed environment variables.
+ * Never returns or logs secret values in API responses.
+ */
+export function resolveTursoConfig(): ResolvedTursoConfig | null {
+  const env = process.env;
+  const directPairs: Array<[string, string[]]> = [
+    ['TURSO_DATABASE_URL', ['TURSO_AUTH_TOKEN', 'TURSO_DB_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN']],
+    ['TURSO_DB_URL', ['TURSO_DB_AUTH_TOKEN', 'TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN']],
+    ['LIBSQL_URL', ['LIBSQL_AUTH_TOKEN', 'TURSO_AUTH_TOKEN', 'TURSO_DB_AUTH_TOKEN']],
+    ['TURSO_URL', ['TURSO_AUTH_TOKEN', 'TURSO_DB_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN']],
+  ];
+
+  for (const [urlKey, tokenKeys] of directPairs) {
+    const rawUrl = env[urlKey]?.trim();
+    if (rawUrl) {
+      let authToken: string | undefined;
+      for (const tk of tokenKeys) {
+        const val = env[tk]?.trim();
+        if (val) {
+          authToken = val;
+          break;
+        }
+      }
+      return { url: rawUrl, authToken, source: urlKey };
+    }
+  }
+
+  // Support custom Vercel Marketplace integration prefixes (e.g. STORAGE_TURSO_DATABASE_URL)
+  for (const [key, value] of Object.entries(env)) {
+    const trimmedUrl = value?.trim();
+    if (!trimmedUrl) continue;
+    const match = key.match(/^(.+?)_(TURSO_DATABASE_URL|TURSO_DB_URL|LIBSQL_URL|TURSO_URL)$/);
+    if (!match) continue;
+    const prefix = match[1];
+    const tokenCandidates = [
+      `${prefix}_TURSO_AUTH_TOKEN`,
+      `${prefix}_TURSO_DB_AUTH_TOKEN`,
+      `${prefix}_LIBSQL_AUTH_TOKEN`,
+      'TURSO_AUTH_TOKEN',
+      'TURSO_DB_AUTH_TOKEN',
+      'LIBSQL_AUTH_TOKEN',
+    ];
+    let authToken: string | undefined;
+    for (const tk of tokenCandidates) {
+      const val = env[tk]?.trim();
+      if (val) {
+        authToken = val;
+        break;
+      }
+    }
+    return { url: trimmedUrl, authToken, source: key };
+  }
+
+  return null;
+}
+
 export function isTursoConfigured(): boolean {
-  return Boolean(process.env.TURSO_DATABASE_URL && process.env.TURSO_DATABASE_URL.trim().length > 0);
+  return resolveTursoConfig() !== null;
 }
 
 export function getTursoClient(): Client | null {
-  if (!isTursoConfigured()) return null;
-  if (!clientInstance) {
+  const cfg = resolveTursoConfig();
+  if (!cfg) return null;
+  if (!clientInstance || lastResolvedUrl !== cfg.url || lastResolvedToken !== (cfg.authToken ?? '')) {
     clientInstance = createClient({
-      url: process.env.TURSO_DATABASE_URL!.trim(),
-      authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined,
+      url: cfg.url,
+      authToken: cfg.authToken,
     });
+    lastResolvedUrl = cfg.url;
+    lastResolvedToken = cfg.authToken ?? '';
+    initPromise = null;
   }
   return clientInstance;
 }
