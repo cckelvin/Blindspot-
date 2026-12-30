@@ -4,16 +4,16 @@ import { TacticalAudio } from './audio';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import {
   createTroopVisual,
-  loadTroopTemplate,
-  type LoadedTroopTemplate,
+  loadMixedTroopTemplates,
   type NpcTacticalState,
+  type TroopTemplateSet,
   type TroopVisual,
 } from './troops';
 import {
   DIFFICULTY_CONFIGS,
   MATCH_TARGET_ROUNDS,
   MODE_CONFIGS,
-  NY_TEN_SQUADS,
+  NY_TWELVE_SQUADS,
   SQUAD_SIZE,
   WEAPONS,
   WEAPON_ORDER,
@@ -32,7 +32,7 @@ import {
   type WeaponAmmoState,
   type WeaponId,
 } from './types';
-import { createWeaponViewRig, type WeaponViewRig } from './weapons';
+import { createWeaponViewRig, preloadWeaponPrototypes, type WeaponViewRig } from './weapons';
 import type { NetRoomPlayer, NetRoomState, ServerEvent, StrikeSixNetClient } from './net';
 
 interface RemotePlayerEntity {
@@ -250,7 +250,7 @@ export class StrikeSixEngine {
   private contextLost = false;
 
   private raycaster = new THREE.Raycaster();
-  private troopTemplate: LoadedTroopTemplate | null = null;
+  private troopTemplates: TroopTemplateSet | null = null;
   private npcs: NpcEntity[] = [];
   private npcHitboxes: THREE.Object3D[] = [];
   private npcById = new Map<string, NpcEntity>();
@@ -297,7 +297,7 @@ export class StrikeSixEngine {
   private roundSummary: RoundSummary | null = null;
   private playerElimsThisRound = 0;
   private activeTeamCount = 2;
-  private squadScores: number[] = new Array(10).fill(0);
+  private squadScores: number[] = new Array(12).fill(0);
 
   private stats: MatchStats = this.createEmptyStats();
 
@@ -431,11 +431,17 @@ export class StrikeSixEngine {
   }
 
   private async loadSquads() {
-    const tpl = await loadTroopTemplate('/models/Troop.glb');
+    const [templates] = await Promise.all([
+      loadMixedTroopTemplates(),
+      preloadWeaponPrototypes(),
+    ]);
     if (this.disposed) return;
-    this.troopTemplate = tpl;
+    this.troopTemplates = templates;
     this.modelLoaded = true;
-    this.modelError = tpl.isFallback ? 'Loaded tactical fallback rigs' : null;
+    this.modelError =
+      templates.classic.isFallback && templates.cod.isFallback
+        ? 'Loaded tactical fallback rigs'
+        : null;
     this.spawnSquadEntities();
     this.emitHud(true);
   }
@@ -449,34 +455,39 @@ export class StrikeSixEngine {
     this.npcHitboxes = [];
     this.npcById.clear();
 
-    if (!this.troopTemplate) return;
+    if (!this.troopTemplates) return;
     const diff = DIFFICULTY_CONFIGS[this.difficulty];
-    this.squadScores = new Array(10).fill(0);
+    this.squadScores = new Array(12).fill(0);
 
-    const useTenTeams =
+    const useScatteredTeams =
       !this.onlineRoomCode &&
       !!this.arena.scatteredSquadSpawns &&
-      this.arena.scatteredSquadSpawns.length >= 10;
+      this.arena.scatteredSquadSpawns.length >= 12;
 
-    if (useTenTeams && this.arena.scatteredSquadSpawns) {
+    if (useScatteredTeams && this.arena.scatteredSquadSpawns) {
       this.activeTeamCount = this.arena.scatteredSquadSpawns.length;
       for (const group of this.arena.scatteredSquadSpawns) {
-        const faction = NY_TEN_SQUADS[group.squadId] ?? NY_TEN_SQUADS[1];
+        const faction = NY_TWELVE_SQUADS[group.squadId] ?? NY_TWELVE_SQUADS[1];
         const team: Team = group.squadId === 0 ? 'alpha' : 'bravo';
-        group.members.forEach((sp, i) => {
+        // Squad 0 (Alpha): 3 AI allies + player = 4 total; Rival squads 1..11: 4 AI each
+        const members = group.squadId === 0 ? group.members.slice(0, 3) : group.members;
+        members.forEach((sp, i) => {
           const id = `sq${group.squadId}_${i + 1}`;
           const label = `${faction.name}-${i + 1}`;
+          const wId: WeaponId =
+            sp.role === 'support' ? 'marksman' : sp.role === 'scout' && i % 2 === 0 ? 'shotgun' : 'carbine';
+          const useCodModel = (group.squadId + i) % 2 === 0;
+          const tpl = useCodModel ? this.troopTemplates!.cod : this.troopTemplates!.classic;
           const visual = createTroopVisual(
-            this.troopTemplate!,
+            tpl,
             team,
             id,
             this.textures,
             this.isSoftwareGl,
             faction.colorHex,
+            wId,
           );
-          const maxHp = group.squadId === 0 ? diff.allyHp : Math.round(diff.enemyHp * 0.9);
-          const wId: WeaponId =
-            sp.role === 'support' ? 'marksman' : sp.role === 'scout' && i % 2 === 0 ? 'shotgun' : 'carbine';
+          const maxHp = group.squadId === 0 ? diff.allyHp : Math.round(diff.enemyHp * 0.92);
           const yaw = Math.atan2(-sp.x, -sp.z);
 
           const entity: NpcEntity = {
@@ -541,17 +552,20 @@ export class StrikeSixEngine {
         const label = team === 'alpha' ? `Alpha-${i + 1}` : `Bravo-${i + 1}`;
         const colorHex = team === 'alpha' ? 0x38bdf8 : 0xef4444;
         const colorCss = team === 'alpha' ? '#38bdf8' : '#ef4444';
+        const wId: WeaponId =
+          sp.role === 'support' ? 'marksman' : sp.role === 'scout' && i % 2 === 0 ? 'shotgun' : 'carbine';
+        const useCodModel = (i + (team === 'bravo' ? 1 : 0)) % 2 === 0;
+        const tpl = useCodModel ? this.troopTemplates.cod : this.troopTemplates.classic;
         const visual = createTroopVisual(
-          this.troopTemplate,
+          tpl,
           team,
           id,
           this.textures,
           this.isSoftwareGl,
           colorHex,
+          wId,
         );
         const maxHp = team === 'alpha' ? diff.allyHp : diff.enemyHp;
-        const wId: WeaponId =
-          sp.role === 'support' ? 'marksman' : sp.role === 'scout' && i % 2 === 0 ? 'shotgun' : 'carbine';
 
         const entity: NpcEntity = {
           id,
@@ -606,7 +620,7 @@ export class StrikeSixEngine {
 
   private resetRoundEntities() {
     const diff = DIFFICULTY_CONFIGS[this.difficulty];
-    this.squadScores = new Array(10).fill(0);
+    this.squadScores = new Array(12).fill(0);
     for (const npc of this.npcs) {
       const sp = npc.homeSpawn;
       npc.pos.set(sp.x, 0, sp.z);
@@ -863,26 +877,33 @@ export class StrikeSixEngine {
   }
 
   private upsertRemotePlayer(p: NetRoomPlayer) {
-    if (!this.troopTemplate) return;
+    if (!this.troopTemplates) return;
     const existing = this.remotePlayers.get(p.userId);
     if (existing) {
       existing.targetPos.set(p.x, p.y, p.z);
       existing.targetYaw = p.yaw;
       existing.crouching = p.crouching;
       existing.sprinting = p.sprinting;
-      existing.weaponId = p.weaponId;
+      if (existing.weaponId !== p.weaponId) {
+        existing.weaponId = p.weaponId;
+        existing.visual.setWeaponModel(p.weaponId);
+      }
       existing.hp = p.hp;
       existing.alive = p.alive;
       existing.visual.root.visible = p.alive;
       existing.visual.setHpRatio(p.hp / Math.max(1, p.maxHp), p.alive && p.hp < p.maxHp);
       return;
     }
+    const useCod = (p.userId.charCodeAt(0) + p.username.length) % 2 === 0;
+    const tpl = useCod ? this.troopTemplates.cod : this.troopTemplates.classic;
     const visual = createTroopVisual(
-      this.troopTemplate,
+      tpl,
       p.team,
       p.userId,
       this.textures,
       this.isSoftwareGl,
+      undefined,
+      p.weaponId,
     );
     visual.root.position.set(p.x, p.y, p.z);
     for (const hb of [visual.headHitbox, visual.bodyHitbox]) {
@@ -979,8 +1000,13 @@ export class StrikeSixEngine {
       rp.targetYaw = ev.yaw;
       rp.crouching = ev.crouching;
       rp.sprinting = ev.sprinting;
-      rp.weaponId = ev.weaponId;
+      if (rp.weaponId !== ev.weaponId) {
+        rp.weaponId = ev.weaponId;
+        rp.visual.setWeaponModel(ev.weaponId);
+      }
     } else if (ev.type === 'player:fired') {
+      const rp = this.remotePlayers.get(ev.userId);
+      rp?.visual.triggerMuzzleFlash();
       const origin = new THREE.Vector3(ev.ox, ev.oy, ev.oz);
       const target = new THREE.Vector3(ev.tx, ev.ty, ev.tz);
       this.spawnTracer(origin, target, 0xffd08a, 0.09);
@@ -1736,7 +1762,7 @@ export class StrikeSixEngine {
     if (this.playerAlive && aliveCounts.length > 0) aliveCounts[0]++;
     const list: SquadStatus[] = [];
     for (let id = 0; id < this.activeTeamCount; id++) {
-      const f = NY_TEN_SQUADS[id] ?? { id, name: id === 0 ? 'Alpha' : 'Bravo', shortName: id === 0 ? 'ALP' : 'BRV', colorCss: id === 0 ? '#38bdf8' : '#ef4444' };
+      const f = NY_TWELVE_SQUADS[id] ?? { id, name: id === 0 ? 'Alpha' : 'Bravo', shortName: id === 0 ? 'ALP' : 'BRV', colorCss: id === 0 ? '#38bdf8' : '#ef4444' };
       list.push({
         id,
         name: f.name,
@@ -1774,7 +1800,7 @@ export class StrikeSixEngine {
     const bravoAlive = this.countAlive('bravo');
 
     if (bravoAlive === 0) {
-      this.endRound('alpha', this.activeTeamCount > 2 ? 'All 9 rival squads eliminated' : 'Bravo squad eliminated');
+      this.endRound('alpha', this.activeTeamCount > 2 ? 'All 11 rival squads eliminated' : 'Bravo squad eliminated');
     } else if (alphaAlive === 0 && !this.playerAlive) {
       this.endRound('bravo', 'Alpha squad eliminated');
     }
@@ -2018,13 +2044,13 @@ export class StrikeSixEngine {
   }
 
   private pickTacticalDestination(npc: NpcEntity, threatX: number, threatZ: number) {
-    // 1. Alpha Regroup order pulls entire 6-unit squad tightly around player in formation
+    // 1. Alpha Regroup order pulls squad tightly around player across full map
     if (npc.team === 'alpha' && this.squadOrder === 'regroup' && this.playerAlive) {
       const offset = this.getFormationOffset(npc.slotIndex, 'alpha');
       npc.targetPos.set(
-        THREE.MathUtils.clamp(this.playerPos.x + offset.x * 0.42, -30, 30),
+        THREE.MathUtils.clamp(this.playerPos.x + offset.x * 0.42, -this.arena.halfW + 3, this.arena.halfW - 3),
         0,
-        THREE.MathUtils.clamp(this.playerPos.z + offset.z * 0.42 + 1.5, -36, 38),
+        THREE.MathUtils.clamp(this.playerPos.z + offset.z * 0.42 + 1.5, -this.arena.halfL + 4, this.arena.halfL - 4),
       );
       npc.state = 'regroup';
       npc.stateTimer = 1.6 + Math.random() * 0.9;
@@ -2050,12 +2076,19 @@ export class StrikeSixEngine {
       }
     }
 
-    // 3. Otherwise in 10-team scattered highway mode, roam toward center/opposing squads;
-    //    in classic 2-team mode, hold the squad's 6-slot tactical formation.
-    if (this.activeTeamCount > 2 && npc.squadId !== 0) {
-      const patrolAngle = this.elapsed * 0.12 + npc.squadId * 1.15;
-      const roamX = THREE.MathUtils.clamp(threatX * 0.55 + Math.cos(patrolAngle) * 10, -this.arena.halfW + 3, this.arena.halfW - 3);
-      const roamZ = THREE.MathUtils.clamp(threatZ * 0.55 + Math.sin(patrolAngle) * 16, -this.arena.halfL + 4, this.arena.halfL - 4);
+    // 3. In 12-team scattered highway mode, roam aggressively across the entire corridor toward rival squads
+    if (this.activeTeamCount > 2) {
+      const patrolAngle = this.elapsed * 0.16 + npc.squadId * 1.15;
+      const roamX = THREE.MathUtils.clamp(
+        THREE.MathUtils.lerp(npc.pos.x, threatX, 0.55) + Math.cos(patrolAngle) * 11,
+        -this.arena.halfW + 3,
+        this.arena.halfW - 3,
+      );
+      const roamZ = THREE.MathUtils.clamp(
+        THREE.MathUtils.lerp(npc.pos.z, threatZ, 0.55) + Math.sin(patrolAngle) * 18,
+        -this.arena.halfL + 4,
+        this.arena.halfL - 4,
+      );
       npc.targetPos.set(roamX, 0, roamZ);
       npc.state = npc.role === 'flank' ? 'flank' : 'formation';
       npc.stateTimer = 2.0 + Math.random() * 1.6;
@@ -2162,6 +2195,7 @@ export class StrikeSixEngine {
       let targetIsPlayer = false;
 
       const eyeY = npc.crouching ? 1.15 : 1.48;
+      const maxDetectRange = this.activeTeamCount > 2 ? 120 : 68;
 
       for (let j = 0; j < this.npcs.length; j++) {
         const other = this.npcs[j];
@@ -2169,7 +2203,7 @@ export class StrikeSixEngine {
         const dx = other.pos.x - npc.pos.x;
         const dz = other.pos.z - npc.pos.z;
         const d = Math.hypot(dx, dz);
-        if (d > 68 || d >= targetDist) continue;
+        if (d > maxDetectRange || d >= targetDist) continue;
         if (this.hasLineOfSight(npc.pos.x, eyeY, npc.pos.z, other.pos.x, 1.25, other.pos.z)) {
           targetDist = d;
           targetX = other.pos.x;
@@ -2186,7 +2220,7 @@ export class StrikeSixEngine {
         const dx = this.playerPos.x - npc.pos.x;
         const dz = this.playerPos.z - npc.pos.z;
         const d = Math.hypot(dx, dz);
-        if (d < 62 && d < targetDist) {
+        if (d < Math.min(maxDetectRange, 92) && d < targetDist) {
           const pCrouch = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.touchCrouch;
           const pEye = pCrouch ? 1.05 : 1.42;
           if (this.hasLineOfSight(npc.pos.x, eyeY, npc.pos.z, this.playerPos.x, pEye, this.playerPos.z)) {
@@ -2358,6 +2392,11 @@ export class StrikeSixEngine {
       const speed = Math.hypot(npc.vel.x, npc.vel.z);
       const rightDot = npc.vel.x * Math.cos(npc.yaw) - npc.vel.z * Math.sin(npc.yaw);
       const strafeLean = THREE.MathUtils.clamp(rightDot / 4.8, -1, 1);
+      const npcReloadDur = WEAPONS[npc.weaponId].reloadTime * 1.1;
+      const npcReloading = npc.reloadTimer > 0;
+      const npcReloadProgress = npcReloading
+        ? THREE.MathUtils.clamp(1 - npc.reloadTimer / Math.max(0.1, npcReloadDur), 0, 1)
+        : 0;
       npc.visual.updateAnimation(
         dt,
         this.elapsed,
@@ -2368,6 +2407,8 @@ export class StrikeSixEngine {
         npc.inCover,
         npc.lastTurnRate,
         strafeLean,
+        npcReloading,
+        npcReloadProgress,
       );
 
       if (npc.visual.hpBarGroup.visible) {
@@ -2390,9 +2431,9 @@ export class StrikeSixEngine {
     npc.mag -= 1;
     npc.spottedTimer = 2.6;
     npc.fireCooldown =
-      npc.team === 'bravo'
-        ? diff.enemyBurstCooldown * (npc.weaponId === 'carbine' ? 0.55 : 1.35)
-        : 0.38 * (npc.weaponId === 'carbine' ? 0.65 : 1.4);
+      npc.squadId !== 0
+        ? diff.enemyBurstCooldown * (npc.weaponId === 'carbine' ? 0.52 : npc.weaponId === 'shotgun' ? 0.44 : 1.05)
+        : 0.36 * (npc.weaponId === 'carbine' ? 0.65 : npc.weaponId === 'shotgun' ? 0.52 : 1.15);
 
     if (npc.mag <= 0) {
       npc.reloadTimer = spec.reloadTime * 1.1;
@@ -2404,9 +2445,8 @@ export class StrikeSixEngine {
     const playerDist = _v2.distanceTo(this.playerPos);
     this.audio.playGunshot(npc.weaponId, 0.34, playerDist);
 
-    // Accuracy scaled by difficulty and range
-    const baseAcc = npc.team === 'bravo' ? diff.enemyAccuracy : 0.46;
-    const rangeFalloff = Math.max(0.25, 1 - dist / 72);
+    const baseAcc = npc.squadId !== 0 ? diff.enemyAccuracy : 0.46;
+    const rangeFalloff = Math.max(0.22, 1 - dist / 95);
     const hitChance = baseAcc * rangeFalloff;
     const hit = Math.random() < hitChance;
 
@@ -2426,7 +2466,7 @@ export class StrikeSixEngine {
     }
 
     const baseDmg =
-      npc.weaponId === 'marksman' ? 22 : npc.weaponId === 'shotgun' ? 18 : 11;
+      npc.weaponId === 'marksman' ? 20 : npc.weaponId === 'shotgun' ? 11 : 12;
     const dmg = Math.round(baseDmg * (npc.squadId !== 0 ? diff.enemyDamageScale : 0.92));
 
     if (targetIsPlayer) {
@@ -2451,13 +2491,13 @@ export class StrikeSixEngine {
   private updatePlayer(dt: number) {
     if (this.phase === 'title') {
       if (this.mapId === 'highway') {
-        // Glide cleanly along the real-scale I-95 trench toward the 104m tower & skyline
+        // Sweep down the full I-95 corridor showcasing scattered squad battles & skyline tower
         this.camera.position.set(
-          Math.sin(this.elapsed * 0.24) * 9.5 + 3.0,
-          7.8 + Math.sin(this.elapsed * 0.36) * 1.4,
-          35 + Math.cos(this.elapsed * 0.16) * 4.5,
+          Math.sin(this.elapsed * 0.2) * 14.0 + 2.0,
+          10.5 + Math.sin(this.elapsed * 0.32) * 2.0,
+          52 + Math.cos(this.elapsed * 0.15) * 10.0,
         );
-        this.camera.lookAt(0, 5.2, -36);
+        this.camera.lookAt(0, 3.8, -42);
       } else {
         // Sweeping golden-hour tactical orbit showcasing both 6-soldier squads!
         const angle = this.elapsed * 0.16;
@@ -2811,10 +2851,12 @@ export class StrikeSixEngine {
       alphaScore: Math.floor(this.alphaScore),
       bravoScore: Math.floor(this.bravoScore),
       targetScore: MODE_CONFIGS[this.mode].targetScore,
-      alphaAlive: this.countAlive('alpha'),
+      alphaAlive:
+        this.countAlive('alpha') +
+        (this.activeTeamCount > 2 && this.playerAlive && !this.onlineRoomCode ? 1 : 0),
       bravoAlive: this.countAlive('bravo'),
-      alphaTotal: this.activeTeamCount > 2 ? 2 : SQUAD_SIZE,
-      bravoTotal: this.activeTeamCount > 2 ? 18 : SQUAD_SIZE,
+      alphaTotal: this.activeTeamCount > 2 ? 4 : SQUAD_SIZE,
+      bravoTotal: this.activeTeamCount > 2 ? 44 : SQUAD_SIZE,
       timeRemaining: this.timeRemaining,
       playerAlive: this.playerAlive,
       respawnTimer: this.playerRespawnTimer,
@@ -2860,7 +2902,7 @@ export class StrikeSixEngine {
       spectateName: !this.playerAlive && spectate ? spectate.name : null,
       teamNames: {
         alpha: this.onlineAlphaName,
-        bravo: this.activeTeamCount > 2 ? `${teamsAlive}/10 Teams` : this.onlineBravoName,
+        bravo: this.activeTeamCount > 2 ? `${teamsAlive}/12 Teams` : this.onlineBravoName,
       },
       teamCount: this.activeTeamCount,
       teamsAlive,

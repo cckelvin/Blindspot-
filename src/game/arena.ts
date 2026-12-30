@@ -775,90 +775,208 @@ export function buildArena(
   let disposed = false;
 
   if (mapId === 'highway') {
-    // === NY HIGHWAY I-95: Real-scale Cached Trans-Manhattan Expressway GLB ===
+    // === NY HIGHWAY I-95: Real-scale Cached Trans-Manhattan Expressway GLB (Full Corridor) ===
     void loadHighwayModel().then((template) => {
       if (disposed || !template) return;
       const clone = template.clone(true);
       group.add(clone);
     });
 
-    // Real center median runs near arena X = -1.95 (waist-high concrete divider with tactical gaps)
-    addBoxObstacle('hwy_real_med_n', -1.95, -24, 1.4, 1.15, 22, 'concrete', false);
+    // Real center median runs near arena X = -1.95 across full expressway with crossover gaps
+    addBoxObstacle('hwy_real_med_fn', -1.95, -56, 1.4, 1.15, 18, 'concrete', false);
+    addBoxObstacle('hwy_real_med_n', -1.95, -28, 1.4, 1.15, 18, 'concrete', false);
     addBoxObstacle('hwy_real_med_c', -1.95, 0, 1.4, 1.15, 16, 'concrete', false);
-    addBoxObstacle('hwy_real_med_s', -1.95, 24, 1.4, 1.15, 22, 'concrete', false);
+    addBoxObstacle('hwy_real_med_s', -1.95, 28, 1.4, 1.15, 18, 'concrete', false);
+    addBoxObstacle('hwy_real_med_fs', -1.95, 56, 1.4, 1.15, 18, 'concrete', false);
 
-    // Tactical highway roadblocks cleanly inside the two open carriageways
-    addJerseyBarrier('hwy_bar_wl', -12.5, -14, 5.4, true, true);
-    addJerseyBarrier('hwy_bar_er', 9.5, 14, 5.4, true, true);
-    addJerseyBarrier('hwy_bar_ws', -12.5, 16, 5.2, true, true);
-    addJerseyBarrier('hwy_bar_en', 9.5, -16, 5.2, true, true);
+    // Register subtle colliders over GLB south ramp concrete dividers so AI steers smoothly around them
+    addBoxObstacle('hwy_ramp_div_w', -15.2, 65, 1.3, 1.0, 14, 'concrete', false);
+    addBoxObstacle('hwy_ramp_div_e', 9.2, 65, 1.3, 1.0, 14, 'concrete', false);
 
-    addContainer('hwy_truck_w1', -14.5, 0, 2.7, 8.8, 'red', false);
-    addContainer('hwy_truck_e1', 12.0, 0, 2.7, 8.8, 'blue', false);
+    // Tactical roadblocks, abandoned cargo trailers & cover spread across entire 156m highway
+    addContainer('hwy_truck_w_mid', -11.5, -2, 2.7, 8.8, 'red', false);
+    addContainer('hwy_truck_e_mid', 9.5, -2, 2.7, 8.8, 'blue', false);
+    addContainer('hwy_truck_nw', -11.5, -48, 2.7, 8.4, 'blue', false);
+    addContainer('hwy_truck_se', 9.5, 48, 2.7, 8.4, 'red', false);
 
-    addSandbagWall('hwy_chk_nw', -9.5, -28, 4.8, true);
-    addSandbagWall('hwy_chk_ne', 8.5, -28, 4.8, true);
-    addSandbagWall('hwy_chk_sw', -9.5, 28, 4.8, true);
-    addSandbagWall('hwy_chk_se', 8.5, 28, 4.8, true);
-    addCrateCluster('hwy_c_mid_w', -6.8, -5.0, true);
-    addCrateCluster('hwy_c_mid_e', 4.6, 5.0, true);
+    addJerseyBarrier('hwy_bar_nw', -12.5, -26, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_ne', 10.5, -26, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_sw', -12.5, 22, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_se', 10.5, 22, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_fne', 9.5, -49, 5.2, true, true);
+    addJerseyBarrier('hwy_bar_fsw', -11.5, 49, 5.2, true, true);
 
-    addTeamPylon(-18, -38, bravoTrimMat);
-    addTeamPylon(16, -38, bravoTrimMat);
-    addTeamPylon(-18, 38, alphaTrimMat);
-    addTeamPylon(16, 38, alphaTrimMat);
+    addSandbagWall('hwy_chk_nw', -9.5, -70, 4.8, true);
+    addSandbagWall('hwy_chk_ne', 8.5, -70, 4.8, true);
+    addSandbagWall('hwy_chk_sw', -8.5, 70, 4.8, true);
+    addSandbagWall('hwy_chk_se', 14.5, 72, 4.8, true);
+
+    addCrateCluster('hwy_c_mnw', -7.2, -14, true);
+    addCrateCluster('hwy_c_mse', 5.2, 14, true);
+    addCrateCluster('hwy_c_sne', 5.6, -38, true);
+    addCrateCluster('hwy_c_ssw', -7.0, 38, true);
+
+    addTeamPylon(-20, -72, bravoTrimMat);
+    addTeamPylon(20, -72, bravoTrimMat);
+    addTeamPylon(-20, 72, alphaTrimMat);
+    addTeamPylon(20, 72, alphaTrimMat);
 
     coverNodes = [
-      { x: -12.5, z: -11.5, lane: 'left', side: 'bravo' },
-      { x: 9.5, z: -13.5, lane: 'right', side: 'bravo' },
-      { x: -12.5, z: 13.5, lane: 'left', side: 'alpha' },
-      { x: 9.5, z: 11.5, lane: 'right', side: 'alpha' },
-      { x: -6.8, z: -2.2, lane: 'mid', side: 'bravo' },
-      { x: 4.6, z: 2.2, lane: 'mid', side: 'alpha' },
-      { x: -9.5, z: -25.5, lane: 'left', side: 'bravo' },
-      { x: 8.5, z: 25.5, lane: 'right', side: 'alpha' },
+      { x: -12.5, z: -23.5, lane: 'left', side: 'bravo' },
+      { x: 10.5, z: -23.5, lane: 'right', side: 'bravo' },
+      { x: -12.5, z: 24.5, lane: 'left', side: 'alpha' },
+      { x: 10.5, z: 24.5, lane: 'right', side: 'alpha' },
+      { x: -7.2, z: -11.2, lane: 'mid', side: 'bravo' },
+      { x: 5.2, z: 11.2, lane: 'mid', side: 'alpha' },
+      { x: 9.5, z: -46.5, lane: 'right', side: 'bravo' },
+      { x: -11.5, z: 46.5, lane: 'left', side: 'alpha' },
+      { x: -9.5, z: -67.5, lane: 'left', side: 'bravo' },
+      { x: 8.5, z: -67.5, lane: 'right', side: 'bravo' },
+      { x: -8.5, z: 67.5, lane: 'left', side: 'alpha' },
+      { x: 14.5, z: 69.5, lane: 'right', side: 'alpha' },
     ];
     spawnPoints = {
       alpha: [
-        { x: -15, z: 36, role: 'flank' },
-        { x: -8.5, z: 34, role: 'scout' },
-        { x: -5.2, z: 36, role: 'support' },
-        { x: 3.5, z: 36, role: 'support' },
-        { x: 8.5, z: 34, role: 'scout' },
-        { x: 15, z: 36, role: 'flank' },
+        { x: -18, z: 64, role: 'flank' },
+        { x: -9, z: 61, role: 'scout' },
+        { x: -5, z: 65, role: 'support' },
+        { x: 4, z: 65, role: 'support' },
+        { x: 14, z: 61, role: 'scout' },
+        { x: 20, z: 64, role: 'flank' },
       ],
       bravo: [
-        { x: -15, z: -36, role: 'flank' },
-        { x: -8.5, z: -34, role: 'scout' },
-        { x: -5.2, z: -36, role: 'support' },
-        { x: 3.5, z: -36, role: 'support' },
-        { x: 8.5, z: -34, role: 'scout' },
-        { x: 15, z: -36, role: 'flank' },
+        { x: -18, z: -64, role: 'flank' },
+        { x: -9, z: -61, role: 'scout' },
+        { x: -5, z: -65, role: 'support' },
+        { x: 4, z: -65, role: 'support' },
+        { x: 11, z: -61, role: 'scout' },
+        { x: 15, z: -64, role: 'flank' },
       ],
     };
+    // 12 widely scattered teams × 4 soldiers across the full 54m × 156m expressway
     scatteredSquadSpawns = [
-      // 0: Alpha (Player team — South Eastbound lane)
-      { squadId: 0, members: [{ x: 7.8, z: 37.5, role: 'scout' }, { x: 11.2, z: 36.2, role: 'support' }] },
-      // 1: Bravo (North Tunnel West lane)
-      { squadId: 1, members: [{ x: -16.5, z: -36.5, role: 'flank' }, { x: -12.0, z: -37.2, role: 'scout' }] },
-      // 2: Charlie (North Tunnel East lane)
-      { squadId: 2, members: [{ x: 12.0, z: -37.2, role: 'support' }, { x: 16.5, z: -36.0, role: 'scout' }] },
-      // 3: Delta (North-West Shoulder near barriers)
-      { squadId: 3, members: [{ x: -19.5, z: -21.0, role: 'flank' }, { x: -16.8, z: -24.2, role: 'scout' }] },
-      // 4: Echo (North-East Shoulder)
-      { squadId: 4, members: [{ x: 17.5, z: -21.5, role: 'support' }, { x: 20.2, z: -18.0, role: 'scout' }] },
-      // 5: Foxtrot (Mid-West Retaining Wall lane)
-      { squadId: 5, members: [{ x: -20.8, z: -3.0, role: 'scout' }, { x: -20.8, z: 3.0, role: 'flank' }] },
-      // 6: Golf (Mid-East Retaining Wall lane)
-      { squadId: 6, members: [{ x: 19.6, z: -3.5, role: 'support' }, { x: 19.6, z: 3.5, role: 'scout' }] },
-      // 7: Hotel (South-West Mid lane)
-      { squadId: 7, members: [{ x: -19.5, z: 20.5, role: 'flank' }, { x: -16.5, z: 23.8, role: 'scout' }] },
-      // 8: India (South-East Mid lane)
-      { squadId: 8, members: [{ x: 17.5, z: 20.5, role: 'scout' }, { x: 20.2, z: 24.0, role: 'support' }] },
-      // 9: Juliet (South-West Ramp)
-      { squadId: 9, members: [{ x: -15.5, z: 36.8, role: 'scout' }, { x: -10.8, z: 37.5, role: 'flank' }] },
+      // 0: Alpha (South-East Ramp — Player + 3 allies = 4 soldiers)
+      {
+        squadId: 0,
+        members: [
+          { x: 13.5, z: 62.0, role: 'scout' },
+          { x: 17.5, z: 61.5, role: 'support' },
+          { x: 20.5, z: 64.5, role: 'flank' },
+          { x: 14.5, z: 66.0, role: 'scout' },
+        ],
+      },
+      // 1: Bravo (Far North-West Tunnel)
+      {
+        squadId: 1,
+        members: [
+          { x: -22.0, z: -63.0, role: 'flank' },
+          { x: -18.0, z: -63.5, role: 'scout' },
+          { x: -21.5, z: -57.5, role: 'support' },
+          { x: -17.0, z: -58.0, role: 'scout' },
+        ],
+      },
+      // 2: Charlie (Far North-East Tunnel)
+      {
+        squadId: 2,
+        members: [
+          { x: 6.5, z: -63.5, role: 'support' },
+          { x: 11.0, z: -63.0, role: 'scout' },
+          { x: 7.0, z: -57.5, role: 'flank' },
+          { x: 12.0, z: -58.0, role: 'scout' },
+        ],
+      },
+      // 3: Delta (North-West Express)
+      {
+        squadId: 3,
+        members: [
+          { x: -22.0, z: -40.0, role: 'flank' },
+          { x: -18.5, z: -39.5, role: 'scout' },
+          { x: -22.5, z: -34.5, role: 'support' },
+          { x: -17.5, z: -34.0, role: 'scout' },
+        ],
+      },
+      // 4: Echo (North-East Express)
+      {
+        squadId: 4,
+        members: [
+          { x: 13.0, z: -40.0, role: 'support' },
+          { x: 18.0, z: -39.5, role: 'scout' },
+          { x: 13.5, z: -34.0, role: 'flank' },
+          { x: 18.5, z: -34.5, role: 'scout' },
+        ],
+      },
+      // 5: Foxtrot (Mid-North West Carriageway)
+      {
+        squadId: 5,
+        members: [
+          { x: -22.0, z: -17.5, role: 'scout' },
+          { x: -17.5, z: -17.0, role: 'flank' },
+          { x: -22.0, z: -11.5, role: 'support' },
+          { x: -17.0, z: -11.5, role: 'scout' },
+        ],
+      },
+      // 6: Golf (Mid-North East Carriageway)
+      {
+        squadId: 6,
+        members: [
+          { x: 13.0, z: -17.5, role: 'support' },
+          { x: 18.0, z: -17.0, role: 'scout' },
+          { x: 13.5, z: -11.5, role: 'flank' },
+          { x: 18.5, z: -11.5, role: 'scout' },
+        ],
+      },
+      // 7: Hotel (Center-South West Carriageway)
+      {
+        squadId: 7,
+        members: [
+          { x: -22.0, z: 6.5, role: 'flank' },
+          { x: -17.5, z: 7.0, role: 'scout' },
+          { x: -22.0, z: 12.5, role: 'support' },
+          { x: -17.0, z: 12.0, role: 'scout' },
+        ],
+      },
+      // 8: India (Center-South East Carriageway)
+      {
+        squadId: 8,
+        members: [
+          { x: 13.0, z: 6.5, role: 'scout' },
+          { x: 18.0, z: 7.0, role: 'support' },
+          { x: 13.5, z: 12.5, role: 'flank' },
+          { x: 18.5, z: 12.0, role: 'scout' },
+        ],
+      },
+      // 9: Juliet (South-West Approach)
+      {
+        squadId: 9,
+        members: [
+          { x: -22.0, z: 33.5, role: 'scout' },
+          { x: -17.5, z: 34.0, role: 'flank' },
+          { x: -22.0, z: 39.5, role: 'support' },
+          { x: -17.5, z: 39.5, role: 'scout' },
+        ],
+      },
+      // 10: Kilo (South-East Approach)
+      {
+        squadId: 10,
+        members: [
+          { x: 13.5, z: 33.5, role: 'flank' },
+          { x: 18.5, z: 34.0, role: 'scout' },
+          { x: 14.0, z: 39.5, role: 'support' },
+          { x: 18.5, z: 39.5, role: 'scout' },
+        ],
+      },
+      // 11: Lima (Far South-West Ramp)
+      {
+        squadId: 11,
+        members: [
+          { x: -11.5, z: 60.5, role: 'scout' },
+          { x: -6.5, z: 61.0, role: 'flank' },
+          { x: -11.5, z: 65.5, role: 'support' },
+          { x: -6.0, z: 65.5, role: 'scout' },
+        ],
+      },
     ];
-    playerSpawn = { x: 5.5, z: 38, yaw: 0 };
+    playerSpawn = { x: 15.5, z: 67.5, yaw: 0 };
   } else if (mapId === 'harbor') {
     // === HARBOR YARD: Tight Cargo Container Canyons + Central Pier ===
     addContainer('harb_mid_w', -10.5, 0, 2.8, 10.5, 'red', true);

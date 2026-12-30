@@ -263,7 +263,7 @@ export default function App() {
               </h1>
               <p className="mt-1.5 text-xs sm:text-sm md:text-base text-[#e6dfd1]/85 tracking-wide">
                 {activeMap.id === 'highway'
-                  ? `10-Team Highway Warzone · ${activeMap.label}`
+                  ? `12-Team Highway Warzone · ${activeMap.label}`
                   : `6 vs 6 Squad Tactical FPS · ${activeMap.label}`}
               </p>
             </div>
@@ -294,9 +294,9 @@ export default function App() {
               <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[#e6dfd1]/80 font-mono tabular-nums">
                 {activeMap.id === 'highway' ? (
                   <>
-                    <span>10 Teams</span>
+                    <span>12 Teams</span>
                     <span aria-hidden="true">·</span>
-                    <span>20 Soldiers</span>
+                    <span>48 Soldiers</span>
                   </>
                 ) : (
                   <>
