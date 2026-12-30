@@ -307,7 +307,7 @@ export interface DbOnlineRoom {
   code: string;
   hostUserId: string;
   hostUsername: string;
-  mapId: 'outpost' | 'harbor' | 'arctic' | 'highway';
+  mapId: 'highway' | 'harbor' | 'arctic';
   mode: 'elimination' | 'tdm' | 'domination';
   alphaName: string;
   bravoName: string;
@@ -396,7 +396,9 @@ export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
         code: String(row.room_code),
         hostUserId: String(row.host_user_id),
         hostUsername: String(row.host_name),
-        mapId: String(row.map_id) as DbOnlineRoom['mapId'],
+        mapId: (String(row.map_id) === 'harbor' || String(row.map_id) === 'arctic'
+          ? String(row.map_id)
+          : 'highway') as DbOnlineRoom['mapId'],
         mode: String(row.mode) as DbOnlineRoom['mode'],
         alphaName: String(row.alpha_name ?? 'Alpha'),
         bravoName: String(row.bravo_name ?? 'Bravo'),

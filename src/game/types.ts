@@ -4,7 +4,7 @@ export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
 export type Difficulty = 'standard' | 'veteran' | 'elite';
 
-export type MapId = 'outpost' | 'harbor' | 'arctic' | 'highway';
+export type MapId = 'highway' | 'harbor' | 'arctic';
 
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 
@@ -27,15 +27,15 @@ export interface MapConfig {
   captureZone: { x: number; z: number; radius: number };
 }
 
-export const MAP_ORDER: MapId[] = ['outpost', 'harbor', 'arctic', 'highway'];
+export const MAP_ORDER: MapId[] = ['highway', 'harbor', 'arctic'];
 
 export const MAP_CONFIGS: Record<MapId, MapConfig> = {
-  outpost: {
-    id: 'outpost',
-    label: 'Desert Outpost',
-    shortLabel: 'Outpost',
-    subtitle: 'Arid canyon depot · 3-lane containers',
-    halfW: 36,
+  highway: {
+    id: 'highway',
+    label: 'NY Highway I-95',
+    shortLabel: 'I-95 NY',
+    subtitle: 'Trans-Manhattan Expressway · real-scale NYC skyline',
+    halfW: 25,
     halfL: 44,
     captureZone: { x: 0, z: 0, radius: 7.5 },
   },
@@ -55,15 +55,6 @@ export const MAP_CONFIGS: Record<MapId, MapConfig> = {
     subtitle: 'Alpine radar base · long bunker sightlines',
     halfW: 36,
     halfL: 42,
-    captureZone: { x: 0, z: 0, radius: 7.5 },
-  },
-  highway: {
-    id: 'highway',
-    label: 'NY Highway I-95',
-    shortLabel: 'I-95 NY',
-    subtitle: 'Interstate 95 · urban highway overpass',
-    halfW: 34,
-    halfL: 46,
     captureZone: { x: 0, z: 0, radius: 7.5 },
   },
 };
@@ -223,12 +214,44 @@ export interface CoverNode {
   side: 'alpha' | 'center' | 'bravo';
 }
 
+export interface SquadFaction {
+  id: number;
+  name: string;
+  shortName: string;
+  colorHex: number;
+  colorCss: string;
+}
+
+export const NY_TEN_SQUADS: SquadFaction[] = [
+  { id: 0, name: 'Alpha',   shortName: 'ALP', colorHex: 0x38bdf8, colorCss: '#38bdf8' },
+  { id: 1, name: 'Bravo',   shortName: 'BRV', colorHex: 0xef4444, colorCss: '#ef4444' },
+  { id: 2, name: 'Charlie', shortName: 'CHL', colorHex: 0xf59e0b, colorCss: '#f59e0b' },
+  { id: 3, name: 'Delta',   shortName: 'DLT', colorHex: 0x22c55e, colorCss: '#22c55e' },
+  { id: 4, name: 'Echo',    shortName: 'ECH', colorHex: 0xa855f7, colorCss: '#a855f7' },
+  { id: 5, name: 'Foxtrot', shortName: 'FOX', colorHex: 0xec4899, colorCss: '#ec4899' },
+  { id: 6, name: 'Golf',    shortName: 'GLF', colorHex: 0x14b8a6, colorCss: '#14b8a6' },
+  { id: 7, name: 'Hotel',   shortName: 'HTL', colorHex: 0xf97316, colorCss: '#f97316' },
+  { id: 8, name: 'India',   shortName: 'IND', colorHex: 0xeab308, colorCss: '#eab308' },
+  { id: 9, name: 'Juliet',  shortName: 'JUL', colorHex: 0x84cc16, colorCss: '#84cc16' },
+];
+
+export interface SquadStatus {
+  id: number;
+  name: string;
+  shortName: string;
+  colorCss: string;
+  alive: number;
+  score: number;
+}
+
 export interface KillFeedItem {
   id: number;
   killer: string;
   killerTeam: Team;
+  killerColor?: string;
   victim: string;
   victimTeam: Team;
+  victimColor?: string;
   weapon: string;
   headshot: boolean;
   timestamp: number;
@@ -312,6 +335,9 @@ export interface HudSnapshot {
   modelError: string | null;
   spectateName: string | null;
   teamNames: { alpha: string; bravo: string };
+  teamCount: number;
+  teamsAlive: number;
+  squads: SquadStatus[];
 }
 
 export interface DifficultyConfig {

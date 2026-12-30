@@ -190,7 +190,7 @@ export default function App() {
 
   const activeWeapon = hud ? WEAPONS[hud.weaponId] : WEAPONS.carbine;
   const activeAmmo = hud ? hud.ammo[hud.weaponId] : { mag: 30, reserve: 150 };
-  const activeMap = hud ? MAP_CONFIGS[hud.mapId] : MAP_CONFIGS.outpost;
+  const activeMap = hud ? MAP_CONFIGS[hud.mapId] : MAP_CONFIGS.highway;
   const activeMode = hud ? MODE_CONFIGS[hud.mode] : MODE_CONFIGS.elimination;
   const isScoped = !!(
     hud &&
@@ -259,10 +259,12 @@ export default function App() {
                 className="font-display text-5xl sm:text-6xl md:text-8xl font-bold tracking-tight leading-none text-[#f7f3ea]"
                 style={{ textWrap: 'balance' }}
               >
-                Strike 6
+                Blindspot Airing
               </h1>
               <p className="mt-1.5 text-xs sm:text-sm md:text-base text-[#e6dfd1]/85 tracking-wide">
-                6 vs 6 Squad Tactical FPS · {activeMap.label}
+                {activeMap.id === 'highway'
+                  ? `10-Team Highway Warzone · ${activeMap.label}`
+                  : `6 vs 6 Squad Tactical FPS · ${activeMap.label}`}
               </p>
             </div>
 
@@ -290,9 +292,19 @@ export default function App() {
           <div className="relative flex flex-col md:flex-row md:items-end justify-between gap-4 md:gap-6">
             <div className="flex flex-col gap-2 sm:gap-2.5 max-w-md">
               <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[#e6dfd1]/80 font-mono tabular-nums">
-                <span>Alpha: {SQUAD_SIZE}</span>
-                <span aria-hidden="true">·</span>
-                <span>Bravo: {SQUAD_SIZE}</span>
+                {activeMap.id === 'highway' ? (
+                  <>
+                    <span>10 Teams</span>
+                    <span aria-hidden="true">·</span>
+                    <span>20 Soldiers</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Alpha: {SQUAD_SIZE}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Bravo: {SQUAD_SIZE}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span>{activeMode.shortLabel}</span>
               </div>
@@ -304,7 +316,7 @@ export default function App() {
                 aria-label="Map"
               >
                 {MAP_ORDER.map((mId: MapId) => {
-                  const active = (hud?.mapId ?? 'outpost') === mId;
+                  const active = (hud?.mapId ?? 'highway') === mId;
                   return (
                     <button
                       key={mId}
@@ -459,9 +471,8 @@ export default function App() {
                       }`}
                     >
                       <span
-                        className={`truncate ${
-                          entry.killerTeam === 'alpha' ? 'text-[#7dd3fc] font-medium' : 'text-[#fca5a5] font-medium'
-                        }`}
+                        className="truncate font-medium"
+                        style={{ color: entry.killerColor ?? (entry.killerTeam === 'alpha' ? '#7dd3fc' : '#fca5a5') }}
                       >
                         {entry.killer}
                       </span>
@@ -469,9 +480,8 @@ export default function App() {
                         {entry.headshot ? 'HS' : entry.weapon}
                       </span>
                       <span
-                        className={`truncate ${
-                          entry.victimTeam === 'alpha' ? 'text-[#7dd3fc]' : 'text-[#fca5a5]'
-                        }`}
+                        className="truncate"
+                        style={{ color: entry.victimColor ?? (entry.victimTeam === 'alpha' ? '#7dd3fc' : '#fca5a5') }}
                       >
                         {entry.victim}
                       </span>
@@ -555,6 +565,28 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              {hud.teamCount > 2 && hud.squads.length > 0 && (
+                <div
+                  className="flex flex-wrap items-center justify-center gap-1 px-2 py-0.5 rounded bg-[#12110e]/74 border border-white/10"
+                  aria-label={`${hud.teamsAlive} of ${hud.teamCount} teams alive`}
+                >
+                  {hud.squads.map((sq) => (
+                    <span
+                      key={sq.id}
+                      title={`${sq.name}: ${sq.alive} alive`}
+                      className="inline-flex items-center gap-0.5 text-[9px] sm:text-[10px] font-mono tabular-nums"
+                      style={{ opacity: sq.alive > 0 ? 1 : 0.28 }}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-xs shrink-0"
+                        style={{ backgroundColor: sq.colorCss }}
+                      />
+                      <span className="hidden sm:inline text-[#e6dfd1]">{sq.alive}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {hud.mode === 'domination' && (
                 <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#12110e]/82 border border-white/15">
@@ -1018,7 +1050,7 @@ export default function App() {
         token={authToken}
         room={activeRoom}
         publicRooms={publicRooms}
-        defaultMapId={hud?.mapId ?? 'outpost'}
+        defaultMapId={hud?.mapId ?? 'highway'}
         defaultMode={hud?.mode ?? 'tdm'}
         onAuthenticated={handleAuthenticated}
         onSignOut={handleSignOut}

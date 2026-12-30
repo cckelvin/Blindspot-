@@ -32,9 +32,9 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Strike 6',
-          short_name: 'Strike 6',
-          description: 'First-person tactical shooter featuring 6 vs 6 AI squads across multiple maps and modes.',
+          name: 'Blindspot Airing',
+          short_name: 'Blindspot Airing',
+          description: 'First-person tactical shooter with 10 scattered teams on NY Highway I-95 and online multiplayer.',
           theme_color: '#151412',
           background_color: '#151412',
           display: 'standalone',

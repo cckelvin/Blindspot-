@@ -14,7 +14,7 @@ import {
 } from '../server/db.ts';
 import { readJsonBody, sendJson, type ServerlessRequest, type ServerlessResponse } from './_http.ts';
 
-const VALID_MAPS = new Set<DbOnlineRoom['mapId']>(['outpost', 'harbor', 'arctic', 'highway']);
+const VALID_MAPS = new Set<DbOnlineRoom['mapId']>(['highway', 'harbor', 'arctic']);
 const VALID_MODES = new Set<DbOnlineRoom['mode']>(['elimination', 'tdm', 'domination']);
 
 function makeRoomCode(): string {

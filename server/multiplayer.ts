@@ -9,12 +9,12 @@ import {
   type MatchParticipantResult,
 } from './db.ts';
 
-export type MapId = 'outpost' | 'harbor' | 'arctic' | 'highway';
+export type MapId = 'highway' | 'harbor' | 'arctic';
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 export type Team = 'alpha' | 'bravo';
 export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
-const VALID_MAPS = new Set<MapId>(['outpost', 'harbor', 'arctic', 'highway']);
+const VALID_MAPS = new Set<MapId>(['highway', 'harbor', 'arctic']);
 const VALID_MODES = new Set<GameMode>(['elimination', 'tdm', 'domination']);
 const VALID_WEAPONS = new Set<WeaponId>(['carbine', 'shotgun', 'marksman']);
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -518,7 +518,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       }
 
       if (type === 'room:quick') {
-        const mapId: MapId = VALID_MAPS.has(msg.mapId as MapId) ? (msg.mapId as MapId) : 'outpost';
+        const mapId: MapId = VALID_MAPS.has(msg.mapId as MapId) ? (msg.mapId as MapId) : 'highway';
         const mode: GameMode = VALID_MODES.has(msg.mode as GameMode) ? (msg.mode as GameMode) : 'tdm';
         let bestRoom: RoomState | null = null;
         for (const r of rooms.values()) {

@@ -18,6 +18,15 @@ import {
 let cachedHighwayPromise: Promise<THREE.Group | null> | null = null;
 const HIGHWAY_GLB_URL = '/models/ny_highway_i95.glb';
 
+// Measured straight flat Trans-Manhattan Expressway / I-95 deck in the GLB:
+//   X: [-600 .. -200], Z: [-4449 .. -4237] (width = 212u), Y: -33.0 (dead flat)
+//   Bridge Apartments Tower sits right above X = -658, rising to Y = +369.
+// Uniform 0.26 scale maps 1u -> 0.26m (1.14m barriers, 55m wide highway, 104m tower).
+const HIGHWAY_SCALE = 0.26;
+const HIGHWAY_ANCHOR_X = -400;
+const HIGHWAY_ANCHOR_Y = -33.0;
+const HIGHWAY_ANCHOR_Z = -4342.5;
+
 function loadHighwayModel(): Promise<THREE.Group | null> {
   if (!cachedHighwayPromise) {
     cachedHighwayPromise = (async () => {
@@ -26,48 +35,43 @@ function loadHighwayModel(): Promise<THREE.Group | null> {
         const loader = new GLTFLoader();
         const gltf = await loader.parseAsync(buffer, '/models/');
         const root = gltf.scene;
-        root.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(root);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
 
-        // Scale the highway corridor so it spans ~140m cleanly around the combat arena
-        const horizontalSpan = Math.max(size.x, size.z, 1);
-        const scale = 148 / horizontalSpan;
-        root.scale.setScalar(scale);
+        // Uniform 1:1:1 scaling preserves exact real-world aspect ratio & proportions.
+        // Seat the flat I-95 road deck (local y = -33.0) directly at arena ground y = 0.0.
+        root.scale.setScalar(HIGHWAY_SCALE);
+        root.position.set(
+          -HIGHWAY_ANCHOR_X * HIGHWAY_SCALE,
+          -HIGHWAY_ANCHOR_Y * HIGHWAY_SCALE,
+          -HIGHWAY_ANCHOR_Z * HIGHWAY_SCALE,
+        );
 
-        // Recompute scaled bounds to center X/Z and place the road deck neatly near y = -0.15
-        root.updateMatrixWorld(true);
-        const scaledBox = new THREE.Box3().setFromObject(root);
-        const scaledCenter = new THREE.Vector3();
-        scaledBox.getCenter(scaledCenter);
-        root.position.x -= scaledCenter.x;
-        root.position.z -= scaledCenter.z;
-        // Seat the highway deck close to the playable ground plane while keeping skyline visible
-        root.position.y -= scaledBox.min.y + 1.8;
+        // Rotate -90 deg around Y around the arena origin so the straight highway runs along Z
+        // and the iconic 104m tower + tunnel sit directly ahead looking north (-Z).
+        const pivot = new THREE.Group();
+        pivot.add(root);
+        pivot.rotation.y = -Math.PI / 2;
 
-        // If wider along X than Z, rotate 90deg so highway runs along the arena's Z battle axis
-        if (size.x > size.z * 1.15) {
-          root.rotation.y = Math.PI / 2;
-          root.updateMatrixWorld(true);
-          const rotBox = new THREE.Box3().setFromObject(root);
-          const rotCenter = new THREE.Vector3();
-          rotBox.getCenter(rotCenter);
-          root.position.x -= rotCenter.x;
-          root.position.z -= rotCenter.z;
-        }
-
-        root.traverse((obj) => {
+        pivot.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const mesh = obj as THREE.Mesh;
             mesh.receiveShadow = true;
             mesh.castShadow = false;
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              const name = (mat.name || '').toLowerCase();
+              if (name.includes('tree')) {
+                const std = mat as THREE.MeshStandardMaterial;
+                std.alphaTest = 0.35;
+                std.transparent = false;
+                std.depthWrite = true;
+              }
+            }
           }
         });
 
-        return root;
+        pivot.updateMatrixWorld(true);
+        return pivot;
       } catch (err) {
         cachedHighwayPromise = null;
         console.warn('[arena] NY Highway I-95 GLB failed to load:', err);
@@ -76,6 +80,11 @@ function loadHighwayModel(): Promise<THREE.Group | null> {
     })();
   }
   return cachedHighwayPromise;
+}
+
+export interface ScatteredSquadSpawn {
+  squadId: number;
+  members: Array<{ x: number; z: number; role: 'scout' | 'flank' | 'support' }>;
 }
 
 export interface ArenaData {
@@ -87,6 +96,7 @@ export interface ArenaData {
   obstacles: ObstacleBox[];
   coverNodes: CoverNode[];
   spawnPoints: Record<Team, Array<{ x: number; z: number; role: 'scout' | 'flank' | 'support' }>>;
+  scatteredSquadSpawns?: ScatteredSquadSpawn[];
   playerSpawn: { x: number; z: number; yaw: number };
   raycastMeshes: THREE.Object3D[];
   radarDish: THREE.Object3D | null;
@@ -100,7 +110,7 @@ export function buildArena(
   renderer: THREE.WebGLRenderer,
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
-  mapId: MapId = 'outpost',
+  mapId: MapId = 'highway',
   maxAniso = 4,
 ): ArenaData {
   const cfg = MAP_CONFIGS[mapId];
@@ -139,25 +149,20 @@ export function buildArena(
     disposables.push(themed.albedo, themed.roughness, skyTex);
     scene.background = new THREE.Color(0xc8dcf0);
     scene.fog = new THREE.FogExp2(0xc8dcf0, 0.0072);
-  } else if (mapId === 'highway') {
-    const themed = buildThemedGroundTexture('harbor', maxAniso);
-    groundAlbedoTex = themed.albedo;
-    groundRoughTex = themed.roughness;
-    skyTex = buildThemedSkyTexture('harbor');
-    disposables.push(themed.albedo, themed.roughness, skyTex);
-    scene.background = new THREE.Color(0x9cb4c8);
-    scene.fog = new THREE.FogExp2(0x9cb4c8, 0.0052);
   } else {
-    scene.background = new THREE.Color(0xd9c7ad);
-    scene.fog = new THREE.FogExp2(0xd8c6aa, 0.0082);
+    skyTex = buildThemedSkyTexture('harbor');
+    disposables.push(skyTex);
+    scene.background = new THREE.Color(0x9fb9d1);
+    scene.fog = new THREE.FogExp2(0x9fb9d1, 0.0019);
   }
 
-  // Sky Dome
-  const skyGeo = new THREE.SphereGeometry(260, 32, 18);
+  // Sky Dome (large radius so real-scale NYC skyline never clips through)
+  const skyGeo = new THREE.SphereGeometry(mapId === 'highway' ? 1150 : 260, 32, 18);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
     fog: false,
+    depthWrite: false,
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.rotation.y = Math.PI * 0.25;
@@ -194,8 +199,23 @@ export function buildArena(
   rimLight.position.set(-45, 28, -50);
   group.add(rimLight);
 
-  // Ground Plane (harbor sits on a concrete quay surrounded by ocean)
-  if (mapId === 'harbor') {
+  // Ground Plane (harbor sits on ocean quay; highway uses its own real 3D asphalt deck)
+  if (mapId === 'highway') {
+    // Invisible raycast plane at y = 0 so impacts & spawns register cleanly before GLB finishes
+    const hitFloorGeo = new THREE.PlaneGeometry(halfW * 2 + 12, halfL * 2 + 12);
+    const hitFloorMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+    });
+    const hitFloor = new THREE.Mesh(hitFloorGeo, hitFloorMat);
+    hitFloor.rotation.x = -Math.PI / 2;
+    hitFloor.position.y = 0.0;
+    group.add(hitFloor);
+    raycastMeshes.push(hitFloor);
+    disposables.push(hitFloorGeo, hitFloorMat);
+  } else if (mapId === 'harbor') {
     const seaGeo = new THREE.PlaneGeometry(520, 520);
     const seaMat = new THREE.MeshStandardMaterial({
       color: 0x264b64,
@@ -226,7 +246,7 @@ export function buildArena(
     const groundMat = new THREE.MeshStandardMaterial({
       map: groundAlbedoTex,
       roughnessMap: groundRoughTex,
-      roughness: mapId === 'arctic' ? 0.88 : 0.92,
+      roughness: 0.88,
       metalness: 0.02,
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
@@ -237,47 +257,42 @@ export function buildArena(
     disposables.push(groundGeo, groundMat);
   }
 
-  // Central compacted courtyard / tarmac pad
-  const padColor =
-    mapId === 'highway'
-      ? 0x2f3338
-      : mapId === 'harbor'
-        ? 0x4b535c
-        : mapId === 'arctic'
-          ? 0xb9ccd9
-          : 0xbda788;
-  const padGeo = new THREE.PlaneGeometry(halfW * 1.62, halfL * 1.68);
-  const padMat = new THREE.MeshStandardMaterial({
-    color: padColor,
-    roughness: mapId === 'arctic' ? 0.72 : 0.94,
-    metalness: mapId === 'arctic' ? 0.08 : 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  const pad = new THREE.Mesh(padGeo, padMat);
-  pad.rotation.x = -Math.PI / 2;
-  pad.position.y = 0.025;
-  pad.receiveShadow = true;
-  group.add(pad);
-  disposables.push(padGeo, padMat);
+  // Central compacted courtyard / tarmac pad (skip on highway so real GLB road markings show)
+  if (mapId !== 'highway') {
+    const padColor = mapId === 'harbor' ? 0x4b535c : 0xb9ccd9;
+    const padGeo = new THREE.PlaneGeometry(halfW * 1.62, halfL * 1.68);
+    const padMat = new THREE.MeshStandardMaterial({
+      color: padColor,
+      roughness: mapId === 'arctic' ? 0.72 : 0.94,
+      metalness: mapId === 'arctic' ? 0.08 : 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const pad = new THREE.Mesh(padGeo, padMat);
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.y = 0.025;
+    pad.receiveShadow = true;
+    group.add(pad);
+    disposables.push(padGeo, padMat);
 
-  // Midline stripe
-  const lineColor = mapId === 'harbor' ? 0xe5a93c : mapId === 'arctic' ? 0xd96b27 : 0xd9c282;
-  const lineGeo = new THREE.PlaneGeometry(halfW * 1.44, 0.35);
-  const lineMat = new THREE.MeshStandardMaterial({
-    color: lineColor,
-    roughness: 0.84,
-    metalness: 0.0,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-  const midLine = new THREE.Mesh(lineGeo, lineMat);
-  midLine.rotation.x = -Math.PI / 2;
-  midLine.position.y = 0.032;
-  group.add(midLine);
-  disposables.push(lineGeo, lineMat);
+    // Midline stripe
+    const lineColor = mapId === 'harbor' ? 0xe5a93c : 0xd96b27;
+    const lineGeo = new THREE.PlaneGeometry(halfW * 1.44, 0.35);
+    const lineMat = new THREE.MeshStandardMaterial({
+      color: lineColor,
+      roughness: 0.84,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const midLine = new THREE.Mesh(lineGeo, lineMat);
+    midLine.rotation.x = -Math.PI / 2;
+    midLine.position.y = 0.032;
+    group.add(midLine);
+    disposables.push(lineGeo, lineMat);
+  }
 
   // Shared PBR Materials
   const steelFrameMat = new THREE.MeshStandardMaterial({
@@ -754,72 +769,96 @@ export function buildArena(
 
   let coverNodes: CoverNode[] = [];
   let spawnPoints: ArenaData['spawnPoints'];
+  let scatteredSquadSpawns: ScatteredSquadSpawn[] | undefined;
   let playerSpawn = { x: 0, z: 36, yaw: 0 };
 
   let disposed = false;
 
   if (mapId === 'highway') {
-    // === NY HIGHWAY I-95: Cached 3D Interstate GLB + Tactical Road Barricades ===
+    // === NY HIGHWAY I-95: Real-scale Cached Trans-Manhattan Expressway GLB ===
     void loadHighwayModel().then((template) => {
       if (disposed || !template) return;
       const clone = template.clone(true);
       group.add(clone);
     });
 
-    // Highway median concrete jersey barriers & wrecked-cargo cover along I-95 lanes
-    addJerseyBarrier('hwy_med_n1', 0, -20, 6.4, false, true);
-    addJerseyBarrier('hwy_med_n2', 0, -8, 6.4, false, true);
-    addJerseyBarrier('hwy_med_s1', 0, 8, 6.4, false, true);
-    addJerseyBarrier('hwy_med_s2', 0, 20, 6.4, false, true);
+    // Real center median runs near arena X = -1.95 (waist-high concrete divider with tactical gaps)
+    addBoxObstacle('hwy_real_med_n', -1.95, -24, 1.4, 1.15, 22, 'concrete', false);
+    addBoxObstacle('hwy_real_med_c', -1.95, 0, 1.4, 1.15, 16, 'concrete', false);
+    addBoxObstacle('hwy_real_med_s', -1.95, 24, 1.4, 1.15, 22, 'concrete', false);
 
-    addContainer('hwy_truck_w1', -12, -14, 2.9, 9.6, 'red', false);
-    addContainer('hwy_truck_e1', 12, 14, 2.9, 9.6, 'blue', false);
-    addContainer('hwy_truck_w2', -14, 15, 2.9, 8.8, 'sand', false);
-    addContainer('hwy_truck_e2', 14, -15, 2.9, 8.8, 'olive', false);
+    // Tactical highway roadblocks cleanly inside the two open carriageways
+    addJerseyBarrier('hwy_bar_wl', -12.5, -14, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_er', 9.5, 14, 5.4, true, true);
+    addJerseyBarrier('hwy_bar_ws', -12.5, 16, 5.2, true, true);
+    addJerseyBarrier('hwy_bar_en', 9.5, -16, 5.2, true, true);
 
-    addJerseyBarrier('hwy_bar_wl', -20, 0, 6.2, true, true);
-    addJerseyBarrier('hwy_bar_er', 20, 0, 6.2, true, true);
-    addSandbagWall('hwy_chk_nw', -8, -27, 5.2, true);
-    addSandbagWall('hwy_chk_ne', 8, -27, 5.2, true);
-    addSandbagWall('hwy_chk_sw', -8, 27, 5.2, true);
-    addSandbagWall('hwy_chk_se', 8, 27, 5.2, true);
-    addCrateCluster('hwy_c_mid_w', -5.6, -2.5, true);
-    addCrateCluster('hwy_c_mid_e', 5.6, 2.5, true);
+    addContainer('hwy_truck_w1', -14.5, 0, 2.7, 8.8, 'red', false);
+    addContainer('hwy_truck_e1', 12.0, 0, 2.7, 8.8, 'blue', false);
 
-    addTeamPylon(-22, -39, bravoTrimMat);
-    addTeamPylon(22, -39, bravoTrimMat);
-    addTeamPylon(-22, 39, alphaTrimMat);
-    addTeamPylon(22, 39, alphaTrimMat);
+    addSandbagWall('hwy_chk_nw', -9.5, -28, 4.8, true);
+    addSandbagWall('hwy_chk_ne', 8.5, -28, 4.8, true);
+    addSandbagWall('hwy_chk_sw', -9.5, 28, 4.8, true);
+    addSandbagWall('hwy_chk_se', 8.5, 28, 4.8, true);
+    addCrateCluster('hwy_c_mid_w', -6.8, -5.0, true);
+    addCrateCluster('hwy_c_mid_e', 4.6, 5.0, true);
+
+    addTeamPylon(-18, -38, bravoTrimMat);
+    addTeamPylon(16, -38, bravoTrimMat);
+    addTeamPylon(-18, 38, alphaTrimMat);
+    addTeamPylon(16, 38, alphaTrimMat);
 
     coverNodes = [
-      { x: -3.2, z: -8, lane: 'mid', side: 'bravo' },
-      { x: 3.2, z: 8, lane: 'mid', side: 'alpha' },
-      { x: -12, z: -6, lane: 'left', side: 'bravo' },
-      { x: -14, z: 6, lane: 'left', side: 'alpha' },
-      { x: 14, z: -6, lane: 'right', side: 'bravo' },
-      { x: 12, z: 6, lane: 'right', side: 'alpha' },
-      { x: -8, z: -24, lane: 'left', side: 'bravo' },
-      { x: 8, z: 24, lane: 'right', side: 'alpha' },
+      { x: -12.5, z: -11.5, lane: 'left', side: 'bravo' },
+      { x: 9.5, z: -13.5, lane: 'right', side: 'bravo' },
+      { x: -12.5, z: 13.5, lane: 'left', side: 'alpha' },
+      { x: 9.5, z: 11.5, lane: 'right', side: 'alpha' },
+      { x: -6.8, z: -2.2, lane: 'mid', side: 'bravo' },
+      { x: 4.6, z: 2.2, lane: 'mid', side: 'alpha' },
+      { x: -9.5, z: -25.5, lane: 'left', side: 'bravo' },
+      { x: 8.5, z: 25.5, lane: 'right', side: 'alpha' },
     ];
     spawnPoints = {
       alpha: [
-        { x: -16, z: 36, role: 'flank' },
-        { x: -8, z: 34, role: 'scout' },
-        { x: -2.5, z: 36, role: 'support' },
-        { x: 2.5, z: 36, role: 'support' },
-        { x: 8, z: 34, role: 'scout' },
-        { x: 16, z: 36, role: 'flank' },
+        { x: -15, z: 36, role: 'flank' },
+        { x: -8.5, z: 34, role: 'scout' },
+        { x: -5.2, z: 36, role: 'support' },
+        { x: 3.5, z: 36, role: 'support' },
+        { x: 8.5, z: 34, role: 'scout' },
+        { x: 15, z: 36, role: 'flank' },
       ],
       bravo: [
-        { x: -16, z: -36, role: 'flank' },
-        { x: -8, z: -34, role: 'scout' },
-        { x: -2.5, z: -36, role: 'support' },
-        { x: 2.5, z: -36, role: 'support' },
-        { x: 8, z: -34, role: 'scout' },
-        { x: 16, z: -36, role: 'flank' },
+        { x: -15, z: -36, role: 'flank' },
+        { x: -8.5, z: -34, role: 'scout' },
+        { x: -5.2, z: -36, role: 'support' },
+        { x: 3.5, z: -36, role: 'support' },
+        { x: 8.5, z: -34, role: 'scout' },
+        { x: 15, z: -36, role: 'flank' },
       ],
     };
-    playerSpawn = { x: 0, z: 39, yaw: 0 };
+    scatteredSquadSpawns = [
+      // 0: Alpha (Player team — South Eastbound lane)
+      { squadId: 0, members: [{ x: 7.8, z: 37.5, role: 'scout' }, { x: 11.2, z: 36.2, role: 'support' }] },
+      // 1: Bravo (North Tunnel West lane)
+      { squadId: 1, members: [{ x: -16.5, z: -36.5, role: 'flank' }, { x: -12.0, z: -37.2, role: 'scout' }] },
+      // 2: Charlie (North Tunnel East lane)
+      { squadId: 2, members: [{ x: 12.0, z: -37.2, role: 'support' }, { x: 16.5, z: -36.0, role: 'scout' }] },
+      // 3: Delta (North-West Shoulder near barriers)
+      { squadId: 3, members: [{ x: -19.5, z: -21.0, role: 'flank' }, { x: -16.8, z: -24.2, role: 'scout' }] },
+      // 4: Echo (North-East Shoulder)
+      { squadId: 4, members: [{ x: 17.5, z: -21.5, role: 'support' }, { x: 20.2, z: -18.0, role: 'scout' }] },
+      // 5: Foxtrot (Mid-West Retaining Wall lane)
+      { squadId: 5, members: [{ x: -20.8, z: -3.0, role: 'scout' }, { x: -20.8, z: 3.0, role: 'flank' }] },
+      // 6: Golf (Mid-East Retaining Wall lane)
+      { squadId: 6, members: [{ x: 19.6, z: -3.5, role: 'support' }, { x: 19.6, z: 3.5, role: 'scout' }] },
+      // 7: Hotel (South-West Mid lane)
+      { squadId: 7, members: [{ x: -19.5, z: 20.5, role: 'flank' }, { x: -16.5, z: 23.8, role: 'scout' }] },
+      // 8: India (South-East Mid lane)
+      { squadId: 8, members: [{ x: 17.5, z: 20.5, role: 'scout' }, { x: 20.2, z: 24.0, role: 'support' }] },
+      // 9: Juliet (South-West Ramp)
+      { squadId: 9, members: [{ x: -15.5, z: 36.8, role: 'scout' }, { x: -10.8, z: 37.5, role: 'flank' }] },
+    ];
+    playerSpawn = { x: 5.5, z: 38, yaw: 0 };
   } else if (mapId === 'harbor') {
     // === HARBOR YARD: Tight Cargo Container Canyons + Central Pier ===
     addContainer('harb_mid_w', -10.5, 0, 2.8, 10.5, 'red', true);
@@ -890,7 +929,7 @@ export function buildArena(
       ],
     };
     playerSpawn = { x: 0, z: 37, yaw: 0 };
-  } else if (mapId === 'arctic') {
+  } else {
     // === ARCTIC RELAY: Open Alpine Dish Basin + Reinforced Bunkers ===
     addRadome('arc_dome_w', -19, 0, 3.8);
     addRadome('arc_dome_e', 19, 0, 3.8);
@@ -951,91 +990,22 @@ export function buildArena(
       ],
     };
     playerSpawn = { x: 0, z: 35, yaw: 0 };
-  } else {
-    // === DESERT OUTPOST: Classic 3-lane compound ===
-    addContainer('mid_center', 0, 0, 6.4, 2.8, 'olive', false);
-    addContainer('mid_west', -13.5, -2.5, 2.8, 7.4, 'sand', false);
-    addContainer('mid_east', 13.5, 2.5, 2.8, 7.4, 'sand', false);
-
-    addContainer('bravo_left', -20, -18, 7.2, 2.9, 'red', true);
-    addContainer('bravo_right', 19, -17, 7.0, 2.9, 'red', false);
-    addJerseyBarrier('bravo_mid_bar_l', -6.8, -15, 5.2, true, true);
-    addJerseyBarrier('bravo_mid_bar_r', 6.8, -15, 5.2, true, true);
-    addSandbagWall('bravo_sand_c', 0, -24, 5.6, true);
-    addCrateCluster('bravo_crates_l', -11, -26, true);
-    addCrateCluster('bravo_crates_r', 12, -25, true);
-
-    addContainer('alpha_left', -19, 17, 7.0, 2.9, 'blue', false);
-    addContainer('alpha_right', 20, 18, 7.2, 2.9, 'blue', true);
-    addJerseyBarrier('alpha_mid_bar_l', -6.8, 15, 5.2, true, true);
-    addJerseyBarrier('alpha_mid_bar_r', 6.8, 15, 5.2, true, true);
-    addSandbagWall('alpha_sand_c', 0, 24, 5.6, true);
-    addCrateCluster('alpha_crates_l', -12, 25, true);
-    addCrateCluster('alpha_crates_r', 11, 26, true);
-
-    addJerseyBarrier('lane_west_n', -25, -6, 5.5, false, false);
-    addJerseyBarrier('lane_west_s', -25, 7, 5.5, false, false);
-    addJerseyBarrier('lane_east_n', 25, -7, 5.5, false, false);
-    addJerseyBarrier('lane_east_s', 25, 6, 5.5, false, false);
-    addSandbagWall('mid_sand_w', -7.2, 6.2, 4.2, true);
-    addSandbagWall('mid_sand_e', 7.2, -6.2, 4.2, true);
-    addCrateCluster('side_crate_w', -28, 0, true);
-    addCrateCluster('side_crate_e', 28, 0, true);
-
-    addWatchtower(-28, -32, bravoTrimMat);
-    addWatchtower(28, 32, alphaTrimMat);
-
-    addTeamPylon(-22, -37, bravoTrimMat);
-    addTeamPylon(22, -37, bravoTrimMat);
-    addTeamPylon(-22, 37, alphaTrimMat);
-    addTeamPylon(22, 37, alphaTrimMat);
-
-    coverNodes = [
-      { x: -5.5, z: -2.2, lane: 'mid', side: 'center' },
-      { x: 5.5, z: 2.2, lane: 'mid', side: 'center' },
-      { x: -7.5, z: 4.5, lane: 'mid', side: 'alpha' },
-      { x: 7.5, z: -4.5, lane: 'mid', side: 'bravo' },
-      { x: -20, z: -12, lane: 'left', side: 'bravo' },
-      { x: -21, z: 0, lane: 'left', side: 'center' },
-      { x: -20, z: 12, lane: 'left', side: 'alpha' },
-      { x: 20, z: -12, lane: 'right', side: 'bravo' },
-      { x: 21, z: 0, lane: 'right', side: 'center' },
-      { x: 20, z: 12, lane: 'right', side: 'alpha' },
-      { x: -6.8, z: -12.5, lane: 'mid', side: 'bravo' },
-      { x: 6.8, z: -12.5, lane: 'mid', side: 'bravo' },
-      { x: -6.8, z: 12.5, lane: 'mid', side: 'alpha' },
-      { x: 6.8, z: 12.5, lane: 'mid', side: 'alpha' },
-      { x: 0, z: -21.5, lane: 'mid', side: 'bravo' },
-      { x: 0, z: 21.5, lane: 'mid', side: 'alpha' },
-    ];
-    spawnPoints = {
-      alpha: [
-        { x: -14, z: 31, role: 'flank' },
-        { x: -6.5, z: 29, role: 'scout' },
-        { x: -2.2, z: 32, role: 'support' },
-        { x: 2.2, z: 32, role: 'support' },
-        { x: 6.5, z: 29, role: 'scout' },
-        { x: 14, z: 31, role: 'flank' },
-      ],
-      bravo: [
-        { x: -14, z: -31, role: 'flank' },
-        { x: -6.5, z: -29, role: 'scout' },
-        { x: -2.2, z: -32, role: 'support' },
-        { x: 2.2, z: -32, role: 'support' },
-        { x: 6.5, z: -29, role: 'scout' },
-        { x: 14, z: -31, role: 'flank' },
-      ],
-    };
-    playerSpawn = { x: 0, z: 37, yaw: 0 };
   }
 
-  // Perimeter Walls
-  perimeterWall('bound_n', 0, -halfL - 1.2, halfW * 2 + 4, 2.2);
-  perimeterWall('bound_s', 0, halfL + 1.2, halfW * 2 + 4, 2.2);
-  perimeterWall('bound_w', -halfW - 1.2, 0, 2.2, halfL * 2 + 4);
-  perimeterWall('bound_e', halfW + 1.2, 0, 2.2, halfL * 2 + 4);
+  // Perimeter Walls (invisible collision bounds on highway so real retaining walls stay unobstructed)
+  if (mapId === 'highway') {
+    addBoxObstacle('bound_n', 0, -halfL - 1.0, halfW * 2 + 4, 4.0, 2.0, 'concrete', false);
+    addBoxObstacle('bound_s', 0, halfL + 1.0, halfW * 2 + 4, 4.0, 2.0, 'concrete', false);
+    addBoxObstacle('bound_w', -halfW - 1.0, 0, 2.0, 4.0, halfL * 2 + 4, 'concrete', false);
+    addBoxObstacle('bound_e', halfW + 1.0, 0, 2.0, 4.0, halfL * 2 + 4, 'concrete', false);
+  } else {
+    perimeterWall('bound_n', 0, -halfL - 1.2, halfW * 2 + 4, 2.2);
+    perimeterWall('bound_s', 0, halfL + 1.2, halfW * 2 + 4, 2.2);
+    perimeterWall('bound_w', -halfW - 1.2, 0, 2.2, halfL * 2 + 4);
+    perimeterWall('bound_e', halfW + 1.2, 0, 2.2, halfL * 2 + 4);
+  }
 
-  // Horizon landmarks: Mesa Cliffs (Outpost) or Glacial Peaks (Arctic)
+  // Horizon landmarks: Glacial Peaks (Arctic)
   if (mapId !== 'harbor' && mapId !== 'highway') {
     const rockGeo = new THREE.DodecahedronGeometry(1, 1);
     disposables.push(rockGeo);
@@ -1124,6 +1094,7 @@ export function buildArena(
     obstacles,
     coverNodes,
     spawnPoints,
+    scatteredSquadSpawns,
     playerSpawn,
     raycastMeshes,
     radarDish,

@@ -29,7 +29,7 @@ export function PWAInstallButton() {
           type="button"
           onClick={handleClick}
           className="inline-flex items-center gap-1.5 h-10 sm:h-11 px-2.5 sm:px-3 rounded-md border border-white/20 bg-[#141310]/80 text-xs font-medium text-[#f5f2eb] hover:bg-[#24211b] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          aria-label="Install Strike 6 for offline play"
+          aria-label="Install Blindspot Airing for offline play"
         >
           <Download className="w-4 h-4 text-[#e5a93c]" />
           <span className="hidden sm:inline">Cache App</span>
@@ -59,7 +59,7 @@ export function PWAInstallButton() {
               </button>
             </div>
             <p className="text-xs text-[#d9d2c4] leading-relaxed">
-              Tap <Share className="inline w-3.5 h-3.5 mx-0.5 text-[#e5a93c]" /> Share in Safari, then choose <strong className="text-white">Add to Home Screen</strong> so Strike 6 and all 3D squad assets stay cached locally.
+              Tap <Share className="inline w-3.5 h-3.5 mx-0.5 text-[#e5a93c]" /> Share in Safari, then choose <strong className="text-white">Add to Home Screen</strong> so Blindspot Airing and all 3D squad assets stay cached locally.
             </p>
             <button
               type="button"

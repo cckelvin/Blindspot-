@@ -325,6 +325,7 @@ export function createTroopVisual(
   npcId: string,
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
+  colorHexOverride?: number,
 ): TroopVisual {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
@@ -338,8 +339,9 @@ export function createTroopVisual(
   const uniformsList: TroopUniforms[] = [];
 
   // Crisp team gear tint while preserving original Troop.glb PBR textures
-  const teamTint = team === 'alpha' ? new THREE.Color(0xc6e2fb) : new THREE.Color(0xf6ccc4);
-  const teamEmissive = team === 'alpha' ? new THREE.Color(0x0c2b44) : new THREE.Color(0x3a0f0c);
+  const resolvedHex = colorHexOverride ?? (team === 'alpha' ? 0x38bdf8 : 0xef4444);
+  const teamTint = new THREE.Color(resolvedHex).lerp(new THREE.Color(0xffffff), 0.7);
+  const teamEmissive = new THREE.Color(resolvedHex).multiplyScalar(0.28);
 
   clonedModel.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
@@ -379,12 +381,12 @@ export function createTroopVisual(
   root.add(shadowPlane);
 
   // Grounded tactical team ring
-  const ringColor = team === 'alpha' ? 0x38bdf8 : 0xef4444;
+  const ringColor = resolvedHex;
   const ringGeo = new THREE.RingGeometry(0.46, 0.54, 24);
   const teamRingMat = new THREE.MeshBasicMaterial({
     color: ringColor,
     transparent: true,
-    opacity: team === 'alpha' ? 0.58 : 0.46,
+    opacity: team === 'alpha' ? 0.62 : 0.52,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
