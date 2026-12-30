@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -15,7 +16,10 @@ function getSessionSecret(): string {
   return FALLBACK_SECRET;
 }
 
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+// Keep user signed in for 1 year until they explicitly click Sign Out
+const TOKEN_TTL_SECONDS = 60 * 60 * 24 * 365;
+const TOKEN_TTL_MS = TOKEN_TTL_SECONDS * 1000;
+export const SESSION_COOKIE_NAME = 'strike6_session';
 
 export interface SessionPayload {
   userId: string;
@@ -100,8 +104,72 @@ export function extractBearerToken(headerValue: string | undefined): string | nu
   return match ? match[1].trim() : null;
 }
 
+export function parseCookieToken(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return null;
+}
+
+export function extractTokenFromHeaders(headers: IncomingMessage['headers']): string | null {
+  const authHeader = typeof headers.authorization === 'string' ? headers.authorization : undefined;
+  const bearer = extractBearerToken(authHeader);
+  if (bearer) return bearer;
+  const cookieHeader = typeof headers.cookie === 'string' ? headers.cookie : undefined;
+  return parseCookieToken(cookieHeader);
+}
+
+export function isLocalPlainHttp(req: IncomingMessage): boolean {
+  const proto = typeof req.headers['x-forwarded-proto'] === 'string' ? req.headers['x-forwarded-proto'] : '';
+  if (proto.includes('https')) return false;
+  const host = typeof req.headers.host === 'string' ? req.headers.host : '';
+  return host.startsWith('localhost') || host.startsWith('127.0.0.1');
+}
+
+export function buildSessionCookieHeader(token: string, req: IncomingMessage): string {
+  const encoded = encodeURIComponent(token);
+  if (isLocalPlainHttp(req)) {
+    return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${TOKEN_TTL_SECONDS}; HttpOnly; SameSite=Lax`;
+  }
+  return `${SESSION_COOKIE_NAME}=${encoded}; Path=/; Max-Age=${TOKEN_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+export function buildClearSessionCookieHeader(req: IncomingMessage): string {
+  if (isLocalPlainHttp(req)) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+  }
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+export function isTrustedMutationRequest(req: IncomingMessage): boolean {
+  // Custom header blocks cross-site simple form/CSRF requests
+  if (req.headers['x-requested-with'] === 'strike6') return true;
+  // Authorization Bearer header is never attached automatically by browsers cross-site
+  if (typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization)) {
+    return true;
+  }
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (!origin) return true;
+  const hostHeader =
+    (typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '') ||
+    (typeof req.headers.host === 'string' ? req.headers.host : '');
+  try {
+    const originHost = new URL(origin).host;
+    return hostHeader.length > 0 && originHost === hostHeader.split(',')[0].trim();
+  } catch {
+    return false;
+  }
+}
+
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req.headers.authorization);
+  const token = extractTokenFromHeaders(req.headers);
   const session = verifySessionToken(token);
   if (!session) {
     res.status(401).json({ error: 'Authentication required' });
@@ -133,6 +201,12 @@ export function validatePassword(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   if (value.length < 8 || value.length > 128) return null;
   return value;
+}
+
+export function validateTeamName(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.replace(/[\x00-\x1f\x7f<>]/g, '').trim().slice(0, 18);
+  return cleaned.length > 0 ? cleaned : fallback;
 }
 
 // Lightweight per-IP sliding window rate limiter for auth endpoints

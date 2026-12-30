@@ -258,6 +258,8 @@ export class StrikeSixEngine {
   private onlineHostUserId: string | null = null;
   private onlineSelfUserId: string | null = null;
   private onlineTeam: Team = 'alpha';
+  private onlineAlphaName = 'Alpha';
+  private onlineBravoName = 'Bravo';
   private remotePlayers = new Map<string, RemotePlayerEntity>();
   private remoteHitboxes: THREE.Object3D[] = [];
   private netMoveAccum = 0;
@@ -676,6 +678,8 @@ export class StrikeSixEngine {
     this.onlineRoomCode = room.code;
     this.onlineHostUserId = room.hostUserId;
     this.onlineSelfUserId = selfUserId;
+    this.onlineAlphaName = room.alphaName || 'Alpha';
+    this.onlineBravoName = room.bravoName || 'Bravo';
 
     const selfEntry = room.players.find((p) => p.userId === selfUserId);
     this.onlineTeam = selfEntry?.team ?? 'alpha';
@@ -705,6 +709,7 @@ export class StrikeSixEngine {
     this.stats = this.createEmptyStats();
     this.squadOrder = 'advance';
     this.resetRoundEntities();
+    this.applyOnlineNpcFill(room);
 
     if (selfEntry) {
       this.playerPos.set(selfEntry.x, selfEntry.y, selfEntry.z);
@@ -739,6 +744,8 @@ export class StrikeSixEngine {
     this.onlineHostUserId = null;
     this.onlineSelfUserId = null;
     this.onlineTeam = 'alpha';
+    this.onlineAlphaName = 'Alpha';
+    this.onlineBravoName = 'Bravo';
     for (const rp of this.remotePlayers.values()) {
       this.scene.remove(rp.visual.root);
     }
@@ -804,16 +811,58 @@ export class StrikeSixEngine {
     this.remotePlayers.delete(userId);
   }
 
+  private applyOnlineNpcFill(room: NetRoomState) {
+    const alphaHumans = room.players.filter((p) => p.team === 'alpha').length;
+    const bravoHumans = room.players.filter((p) => p.team === 'bravo').length;
+    // Always fill teams up to at least 3v3 with AI NPCs, scaling evenly up to 6v6
+    const targetPerTeam = Math.max(3, Math.min(SQUAD_SIZE, Math.max(alphaHumans, bravoHumans)));
+    const alphaBotsNeeded = Math.max(0, targetPerTeam - alphaHumans);
+    const bravoBotsNeeded = Math.max(0, targetPerTeam - bravoHumans);
+
+    let alphaAssigned = 0;
+    let bravoAssigned = 0;
+    for (const npc of this.npcs) {
+      if (npc.team === 'alpha') {
+        const keep = alphaAssigned < alphaBotsNeeded;
+        alphaAssigned += 1;
+        if (!keep) {
+          npc.alive = false;
+          npc.respawnTimer = 0;
+          npc.visual.root.visible = false;
+          npc.visual.setHpRatio(0, false);
+        }
+      } else {
+        const keep = bravoAssigned < bravoBotsNeeded;
+        bravoAssigned += 1;
+        if (!keep) {
+          npc.alive = false;
+          npc.respawnTimer = 0;
+          npc.visual.root.visible = false;
+          npc.visual.setHpRatio(0, false);
+        }
+      }
+    }
+  }
+
   private handleNetEvent(ev: ServerEvent) {
     if (!this.onlineRoomCode) return;
-    if (ev.type === 'player:joined') {
+    if (ev.type === 'room:state') {
+      this.onlineAlphaName = ev.room.alphaName || 'Alpha';
+      this.onlineBravoName = ev.room.bravoName || 'Bravo';
+      this.applyOnlineNpcFill(ev.room);
+      this.emitHud(true);
+    } else if (ev.type === 'player:joined') {
       if (ev.player.userId !== this.onlineSelfUserId) {
         this.upsertRemotePlayer(ev.player);
       }
       this.onlineHostUserId = ev.room.hostUserId;
+      this.onlineAlphaName = ev.room.alphaName || 'Alpha';
+      this.onlineBravoName = ev.room.bravoName || 'Bravo';
+      this.applyOnlineNpcFill(ev.room);
     } else if (ev.type === 'player:left') {
       this.removeRemotePlayer(ev.userId);
       this.onlineHostUserId = ev.room.hostUserId;
+      this.applyOnlineNpcFill(ev.room);
     } else if (ev.type === 'player:moved') {
       const rp = this.remotePlayers.get(ev.userId);
       if (!rp) return;
@@ -2579,6 +2628,10 @@ export class StrikeSixEngine {
       modelLoaded: this.modelLoaded,
       modelError: this.modelError,
       spectateName: !this.playerAlive && spectate ? spectate.name : null,
+      teamNames: {
+        alpha: this.onlineAlphaName,
+        bravo: this.onlineBravoName,
+      },
     });
   }
 

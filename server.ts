@@ -6,9 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
   checkAuthRateLimit,
   createSessionToken,
   hashPassword,
+  isTrustedMutationRequest,
   requireAuth,
   validateEmailOptional,
   validatePassword,
@@ -20,6 +23,7 @@ import {
   ensureDatabaseSchema,
   getTursoClient,
   isTursoConfigured,
+  listDbOnlineRooms,
   toPublicProfile,
 } from './server/db.ts';
 import { attachMultiplayerServer, listPublicRooms } from './server/multiplayer.ts';
@@ -43,9 +47,24 @@ async function bootstrap() {
     });
   });
 
-  // Public list of active multiplayer rooms
-  app.get('/api/rooms', (_req, res) => {
-    res.json({ rooms: listPublicRooms() });
+  // Public list of active multiplayer rooms (merges live WS rooms + Turso online_rooms)
+  app.get('/api/rooms', async (_req, res) => {
+    const live = listPublicRooms();
+    const seen = new Set(live.map((r) => r.code));
+    const dbRooms = await listDbOnlineRooms();
+    for (const r of dbRooms) {
+      if (!seen.has(r.code)) live.push(r);
+    }
+    res.json({ rooms: live });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isTrustedMutationRequest(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader(req));
+    res.json({ ok: true });
   });
 
   // Register a new user in Turso
@@ -128,6 +147,7 @@ async function bootstrap() {
 
       const user = toPublicProfile(created.rows[0] as unknown as Record<string, unknown>);
       const token = createSessionToken(user.user_id, user.username);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
       res.status(201).json({ token, user });
     } catch (err) {
       console.error('[auth/register] error:', err instanceof Error ? err.message : 'unknown');
@@ -193,6 +213,7 @@ async function bootstrap() {
 
       const user = toPublicProfile(row);
       const token = createSessionToken(user.user_id, user.username);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
       res.json({ token, user });
     } catch (err) {
       console.error('[auth/login] error:', err instanceof Error ? err.message : 'unknown');
@@ -256,7 +277,8 @@ async function bootstrap() {
         };
       });
 
-      res.json({ user, recentMatches });
+      const freshToken = createSessionToken(user.user_id, user.username);
+      res.json({ token: freshToken, user, recentMatches });
     } catch (err) {
       console.error('[auth/me] error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({ error: 'Failed to load profile.' });

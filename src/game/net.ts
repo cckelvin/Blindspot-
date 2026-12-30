@@ -56,6 +56,8 @@ export interface NetRoomState {
   hostUserId: string;
   mapId: MapId;
   mode: GameMode;
+  alphaName: string;
+  bravoName: string;
   status: 'lobby' | 'playing' | 'ended';
   alphaScore: number;
   bravoScore: number;
@@ -66,8 +68,11 @@ export interface NetRoomState {
 
 export interface PublicRoomSummary {
   code: string;
+  hostUserId?: string;
   mapId: MapId;
   mode: GameMode;
+  alphaName: string;
+  bravoName: string;
   status: 'lobby' | 'playing' | 'ended';
   playerCount: number;
   alphaCount: number;
@@ -81,6 +86,7 @@ export type ServerEvent =
   | { type: 'auth:error'; message: string }
   | { type: 'error'; message: string }
   | { type: 'room:list'; rooms: PublicRoomSummary[] }
+  | { type: 'rooms:updated'; rooms: PublicRoomSummary[] }
   | { type: 'room:joined'; selfUserId: string; room: NetRoomState }
   | { type: 'room:state'; room: NetRoomState }
   | { type: 'room:left' }
@@ -167,7 +173,8 @@ export async function apiRegister(params: {
 }): Promise<{ token: string; user: UserProfile }> {
   const res = await fetch('/api/auth/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'strike6' },
     body: JSON.stringify(params),
     cache: 'no-store',
   });
@@ -187,7 +194,8 @@ export async function apiLogin(params: {
 }): Promise<{ token: string; user: UserProfile }> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'strike6' },
     body: JSON.stringify(params),
     cache: 'no-store',
   });
@@ -201,14 +209,27 @@ export async function apiLogin(params: {
   return { token: data.token, user: data.user };
 }
 
+export async function apiLogout(): Promise<void> {
+  await fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'strike6' },
+    cache: 'no-store',
+  }).catch(() => {});
+}
+
 export async function apiGetMe(
-  token: string,
-): Promise<{ user: UserProfile; recentMatches: RecentMatchRecord[] }> {
+  token?: string | null,
+): Promise<{ token: string | null; user: UserProfile; recentMatches: RecentMatchRecord[] }> {
+  const headers: Record<string, string> = { 'X-Requested-With': 'strike6' };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch('/api/auth/me', {
-    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'include',
+    headers,
     cache: 'no-store',
   });
   const data = await safeParseJson<{
+    token?: string;
     user?: UserProfile;
     recentMatches?: RecentMatchRecord[];
     error?: string;
@@ -216,7 +237,17 @@ export async function apiGetMe(
   if (!data || !res.ok || !data.user) {
     throw new Error(data?.error || 'Session expired.');
   }
-  return { user: data.user, recentMatches: data.recentMatches ?? [] };
+  return {
+    token: data.token ?? token ?? null,
+    user: data.user,
+    recentMatches: data.recentMatches ?? [],
+  };
+}
+
+export async function apiFetchRooms(): Promise<PublicRoomSummary[]> {
+  const res = await fetch('/api/rooms', { cache: 'no-store' });
+  const data = await safeParseJson<{ rooms?: PublicRoomSummary[] }>(res);
+  return data?.rooms ?? [];
 }
 
 export async function apiGetLeaderboard(): Promise<{

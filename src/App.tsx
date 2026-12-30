@@ -10,7 +10,9 @@ import { OnlineModal } from './components/OnlineModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StrikeSixEngine } from './game/engine';
 import {
+  apiFetchRooms,
   apiGetMe,
+  apiLogout,
   StrikeSixNetClient,
   type NetRoomState,
   type PublicRoomSummary,
@@ -76,7 +78,7 @@ export default function App() {
     const unsub = client.onEvent((ev) => {
       if (ev.type === 'auth:ok') {
         setPublicRooms(ev.rooms);
-      } else if (ev.type === 'room:list') {
+      } else if (ev.type === 'room:list' || ev.type === 'rooms:updated') {
         setPublicRooms(ev.rooms);
       } else if (
         ev.type === 'room:joined' ||
@@ -98,6 +100,22 @@ export default function App() {
         setActiveRoom(ev.room);
       }
     });
+
+    // Silently restore persistent account login on page load until user clicks Sign Out
+    void apiGetMe()
+      .then((res) => {
+        setAuthUser(res.user);
+        if (res.token) {
+          setAuthToken(res.token);
+          client.connect(res.token);
+        }
+      })
+      .catch(() => {
+        // not signed in yet
+      });
+
+    void apiFetchRooms().then((list) => setPublicRooms(list)).catch(() => {});
+
     return () => {
       unsub();
       client.disconnect();
@@ -111,6 +129,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    void apiLogout();
     netClientRef.current?.disconnect();
     setAuthToken(null);
     setAuthUser(null);
@@ -280,7 +299,7 @@ export default function App() {
 
               {/* Map Picker */}
               <div
-                className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
+                className="pointer-events-auto inline-flex flex-wrap w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
                 role="group"
                 aria-label="Map"
               >
@@ -481,8 +500,8 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <span className="hidden md:inline font-display text-lg font-semibold text-[#7dd3fc] tracking-wide">
-                    Alpha
+                  <span className="hidden md:inline font-display text-lg font-semibold text-[#7dd3fc] tracking-wide truncate max-w-[110px]">
+                    {hud.teamNames.alpha}
                   </span>
                   {hud.mode === 'elimination' && (
                     <span className="sm:hidden text-[10px] font-mono text-[#7dd3fc] tabular-nums">
@@ -516,8 +535,8 @@ export default function App() {
                       {hud.bravoRounds}
                     </span>
                   )}
-                  <span className="hidden md:inline font-display text-lg font-semibold text-[#f87171] tracking-wide">
-                    Bravo
+                  <span className="hidden md:inline font-display text-lg font-semibold text-[#f87171] tracking-wide truncate max-w-[110px]">
+                    {hud.teamNames.bravo}
                   </span>
                   {hud.mode === 'elimination' && (
                     <div
@@ -936,8 +955,8 @@ export default function App() {
                 {activeMap.shortLabel} · {activeMode.shortLabel} ·{' '}
                 {hud.phase === 'matchEnd'
                   ? hud.mode === 'elimination'
-                    ? `Alpha ${hud.alphaRounds} – ${hud.bravoRounds} Bravo`
-                    : `Alpha ${hud.alphaScore} – ${hud.bravoScore} Bravo`
+                    ? `${hud.teamNames.alpha} ${hud.alphaRounds} – ${hud.bravoRounds} ${hud.teamNames.bravo}`
+                    : `${hud.teamNames.alpha} ${hud.alphaScore} – ${hud.bravoScore} ${hud.teamNames.bravo}`
                   : `Round ${hud.roundSummary.roundNumber} Complete`}
               </p>
               <h2

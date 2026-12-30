@@ -1,15 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { verifySessionToken, type SessionPayload } from './auth.ts';
-import { recordMatchResult, type MatchParticipantResult } from './db.ts';
+import { validateTeamName, verifySessionToken, type SessionPayload } from './auth.ts';
+import {
+  deleteOnlineRoom,
+  recordMatchResult,
+  upsertOnlineRoom,
+  type MatchParticipantResult,
+} from './db.ts';
 
-export type MapId = 'outpost' | 'harbor' | 'arctic';
+export type MapId = 'outpost' | 'harbor' | 'arctic' | 'highway';
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 export type Team = 'alpha' | 'bravo';
 export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
-const VALID_MAPS = new Set<MapId>(['outpost', 'harbor', 'arctic']);
+const VALID_MAPS = new Set<MapId>(['outpost', 'harbor', 'arctic', 'highway']);
 const VALID_MODES = new Set<GameMode>(['elimination', 'tdm', 'domination']);
 const VALID_WEAPONS = new Set<WeaponId>(['carbine', 'shotgun', 'marksman']);
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -57,6 +62,8 @@ interface RoomState {
   hostUserId: string;
   mapId: MapId;
   mode: GameMode;
+  alphaName: string;
+  bravoName: string;
   status: 'lobby' | 'playing' | 'ended';
   alphaScore: number;
   bravoScore: number;
@@ -69,8 +76,11 @@ interface RoomState {
 
 export interface PublicRoomSummary {
   code: string;
+  hostUserId: string;
   mapId: MapId;
   mode: GameMode;
+  alphaName: string;
+  bravoName: string;
   status: 'lobby' | 'playing' | 'ended';
   playerCount: number;
   alphaCount: number;
@@ -80,6 +90,34 @@ export interface PublicRoomSummary {
 }
 
 const rooms = new Map<string, RoomState>();
+const authedSockets = new Set<WebSocket>();
+
+function syncRoomToDb(room: RoomState): void {
+  if (room.isPrivate) return;
+  const { alpha, bravo } = countTeams(room);
+  const host = room.players.get(room.hostUserId);
+  void upsertOnlineRoom({
+    code: room.code,
+    hostUserId: room.hostUserId,
+    hostUsername: host?.username ?? 'Host',
+    mapId: room.mapId,
+    mode: room.mode,
+    alphaName: room.alphaName,
+    bravoName: room.bravoName,
+    status: room.status,
+    playerCount: room.players.size,
+    alphaCount: alpha,
+    bravoCount: bravo,
+    maxPlayers: MAX_PLAYERS_PER_TEAM * 2,
+  });
+}
+
+function broadcastRoomList(): void {
+  const payload = JSON.stringify({ type: 'rooms:updated', rooms: listPublicRooms() });
+  for (const sock of authedSockets) {
+    if (sock.readyState === WebSocket.OPEN) sock.send(payload);
+  }
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -131,6 +169,8 @@ function serializeRoom(room: RoomState) {
     hostUserId: room.hostUserId,
     mapId: room.mapId,
     mode: room.mode,
+    alphaName: room.alphaName,
+    bravoName: room.bravoName,
     status: room.status,
     alphaScore: room.alphaScore,
     bravoScore: room.bravoScore,
@@ -167,8 +207,11 @@ export function listPublicRooms(): PublicRoomSummary[] {
     const host = room.players.get(room.hostUserId);
     list.push({
       code: room.code,
+      hostUserId: room.hostUserId,
       mapId: room.mapId,
       mode: room.mode,
+      alphaName: room.alphaName,
+      bravoName: room.bravoName,
       status: room.status,
       playerCount: room.players.size,
       alphaCount: alpha,
@@ -191,6 +234,8 @@ function removePlayerFromRoom(userId: string, activeRoomRef: { room: RoomState |
 
   if (room.players.size === 0) {
     rooms.delete(room.code);
+    void deleteOnlineRoom(room.code);
+    broadcastRoomList();
     return;
   }
 
@@ -199,6 +244,8 @@ function removePlayerFromRoom(userId: string, activeRoomRef: { room: RoomState |
     if (nextHost) room.hostUserId = nextHost;
   }
 
+  syncRoomToDb(room);
+  broadcastRoomList();
   broadcast(room, {
     type: 'player:left',
     userId,
@@ -315,6 +362,8 @@ function createOrJoinRoom(
 
   room.players.set(session.userId, player);
   activeRoomRef.room = room;
+  syncRoomToDb(room);
+  broadcastRoomList();
 
   sendJson(ws, { type: 'room:joined', selfUserId: session.userId, room: serializeRoom(room) });
   broadcast(
@@ -404,6 +453,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
           return;
         }
         session = verified;
+        authedSockets.add(ws);
         clearTimeout(authTimeout);
         sendJson(ws, {
           type: 'auth:ok',
@@ -425,15 +475,19 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       }
 
       if (type === 'room:create') {
-        const mapId: MapId = VALID_MAPS.has(msg.mapId as MapId) ? (msg.mapId as MapId) : 'outpost';
+        const mapId: MapId = VALID_MAPS.has(msg.mapId as MapId) ? (msg.mapId as MapId) : 'highway';
         const mode: GameMode = VALID_MODES.has(msg.mode as GameMode) ? (msg.mode as GameMode) : 'tdm';
-        const isPrivate = Boolean(msg.isPrivate);
+        const alphaName = validateTeamName(msg.alphaName, 'Alpha');
+        const bravoName = validateTeamName(msg.bravoName, 'Bravo');
+        const isPrivate = false; // rooms are always public so anybody anywhere can see & join
         const code = generateRoomCode();
         const room: RoomState = {
           code,
           hostUserId: session.userId,
           mapId,
           mode,
+          alphaName,
+          bravoName,
           status: 'lobby',
           alphaScore: 0,
           bravoScore: 0,
@@ -483,6 +537,8 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
             hostUserId: session.userId,
             mapId,
             mode,
+            alphaName: 'Alpha',
+            bravoName: 'Bravo',
             status: 'lobby',
             alphaScore: 0,
             bravoScore: 0,
@@ -524,6 +580,10 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       if (type === 'room:config' && room.hostUserId === session.userId && room.status === 'lobby') {
         if (VALID_MAPS.has(msg.mapId as MapId)) room.mapId = msg.mapId as MapId;
         if (VALID_MODES.has(msg.mode as GameMode)) room.mode = msg.mode as GameMode;
+        if (typeof msg.alphaName === 'string') room.alphaName = validateTeamName(msg.alphaName, room.alphaName);
+        if (typeof msg.bravoName === 'string') room.bravoName = validateTeamName(msg.bravoName, room.bravoName);
+        syncRoomToDb(room);
+        broadcastRoomList();
         broadcast(room, { type: 'room:state', room: serializeRoom(room) });
         return;
       }
@@ -534,6 +594,8 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
         room.bravoScore = 0;
         room.matchRecorded = false;
         room.startedAt = Date.now();
+        syncRoomToDb(room);
+        broadcastRoomList();
         let aIdx = 0;
         let bIdx = 0;
         for (const p of room.players.values()) {
@@ -689,6 +751,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
 
     ws.on('close', () => {
       clearTimeout(authTimeout);
+      authedSockets.delete(ws);
       if (session) {
         removePlayerFromRoom(session.userId, activeRoomRef);
       }

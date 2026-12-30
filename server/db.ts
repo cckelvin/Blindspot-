@@ -124,7 +124,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS matches (
     match_id         TEXT PRIMARY KEY,
     room_code        TEXT NOT NULL,
-    map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic')),
+    map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
     mode             TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
     winner_team      TEXT NOT NULL CHECK (winner_team IN ('alpha', 'bravo')),
     alpha_score      INTEGER NOT NULL DEFAULT 0,
@@ -149,6 +149,23 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_match_players_user ON match_players (user_id, joined_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_match_players_match ON match_players (match_id)`,
+  `CREATE TABLE IF NOT EXISTS online_rooms (
+    room_code    TEXT PRIMARY KEY,
+    host_user_id TEXT NOT NULL,
+    host_name    TEXT NOT NULL,
+    map_id       TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+    mode         TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
+    alpha_name   TEXT NOT NULL DEFAULT 'Alpha',
+    bravo_name   TEXT NOT NULL DEFAULT 'Bravo',
+    status       TEXT NOT NULL DEFAULT 'lobby' CHECK (status IN ('lobby', 'playing', 'ended')),
+    player_count INTEGER NOT NULL DEFAULT 1,
+    alpha_count  INTEGER NOT NULL DEFAULT 1,
+    bravo_count  INTEGER NOT NULL DEFAULT 0,
+    max_players  INTEGER NOT NULL DEFAULT 12,
+    updated_at   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_online_rooms_updated ON online_rooms (updated_at DESC)`,
 ];
 
 export async function ensureDatabaseSchema(): Promise<boolean> {
@@ -211,7 +228,7 @@ export interface MatchParticipantResult {
 
 export async function recordMatchResult(params: {
   roomCode: string;
-  mapId: 'outpost' | 'harbor' | 'arctic';
+  mapId: 'outpost' | 'harbor' | 'arctic' | 'highway';
   mode: 'elimination' | 'tdm' | 'domination';
   winnerTeam: 'alpha' | 'bravo';
   alphaScore: number;
@@ -283,5 +300,114 @@ export async function recordMatchResult(params: {
     }
   } catch (err) {
     console.error('[turso] recordMatchResult failed:', err instanceof Error ? err.message : 'unknown');
+  }
+}
+
+export interface DbOnlineRoom {
+  code: string;
+  hostUserId: string;
+  hostUsername: string;
+  mapId: 'outpost' | 'harbor' | 'arctic' | 'highway';
+  mode: 'elimination' | 'tdm' | 'domination';
+  alphaName: string;
+  bravoName: string;
+  status: 'lobby' | 'playing' | 'ended';
+  playerCount: number;
+  alphaCount: number;
+  bravoCount: number;
+  maxPlayers: number;
+}
+
+export async function upsertOnlineRoom(room: DbOnlineRoom): Promise<void> {
+  const ready = await ensureDatabaseSchema();
+  const client = getTursoClient();
+  if (!ready || !client) return;
+  const now = Date.now();
+  try {
+    await client.execute({
+      sql: `INSERT INTO online_rooms (
+              room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
+              status, player_count, alpha_count, bravo_count, max_players, updated_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(room_code) DO UPDATE SET
+              host_user_id = excluded.host_user_id,
+              host_name    = excluded.host_name,
+              map_id       = excluded.map_id,
+              mode         = excluded.mode,
+              alpha_name   = excluded.alpha_name,
+              bravo_name   = excluded.bravo_name,
+              status       = excluded.status,
+              player_count = excluded.player_count,
+              alpha_count  = excluded.alpha_count,
+              bravo_count  = excluded.bravo_count,
+              max_players  = excluded.max_players,
+              updated_at   = excluded.updated_at`,
+      args: [
+        room.code,
+        room.hostUserId,
+        room.hostUsername,
+        room.mapId,
+        room.mode,
+        room.alphaName,
+        room.bravoName,
+        room.status,
+        room.playerCount,
+        room.alphaCount,
+        room.bravoCount,
+        room.maxPlayers,
+        now,
+        now,
+      ],
+    });
+  } catch (err) {
+    console.error('[turso] upsertOnlineRoom failed:', err instanceof Error ? err.message : 'unknown');
+  }
+}
+
+export async function deleteOnlineRoom(code: string): Promise<void> {
+  const ready = await ensureDatabaseSchema();
+  const client = getTursoClient();
+  if (!ready || !client) return;
+  try {
+    await client.execute({ sql: `DELETE FROM online_rooms WHERE room_code = ?`, args: [code] });
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
+  const ready = await ensureDatabaseSchema();
+  const client = getTursoClient();
+  if (!ready || !client) return [];
+  const cutoff = Date.now() - 1000 * 60 * 60 * 2; // hide stale rooms > 2h old
+  try {
+    const res = await client.execute({
+      sql: `SELECT room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
+                   status, player_count, alpha_count, bravo_count, max_players
+            FROM online_rooms
+            WHERE updated_at >= ?
+            ORDER BY updated_at DESC
+            LIMIT 30`,
+      args: [cutoff],
+    });
+    return res.rows.map((r) => {
+      const row = r as unknown as Record<string, unknown>;
+      return {
+        code: String(row.room_code),
+        hostUserId: String(row.host_user_id),
+        hostUsername: String(row.host_name),
+        mapId: String(row.map_id) as DbOnlineRoom['mapId'],
+        mode: String(row.mode) as DbOnlineRoom['mode'],
+        alphaName: String(row.alpha_name ?? 'Alpha'),
+        bravoName: String(row.bravo_name ?? 'Bravo'),
+        status: String(row.status ?? 'lobby') as DbOnlineRoom['status'],
+        playerCount: Number(row.player_count ?? 1),
+        alphaCount: Number(row.alpha_count ?? 1),
+        bravoCount: Number(row.bravo_count ?? 0),
+        maxPlayers: Number(row.max_players ?? 12),
+      };
+    });
+  } catch {
+    return [];
   }
 }

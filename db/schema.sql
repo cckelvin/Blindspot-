@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_users_username
 CREATE TABLE IF NOT EXISTS matches (
   match_id         TEXT PRIMARY KEY,
   room_code        TEXT NOT NULL,
-  map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic')),
+  map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
   mode             TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
   winner_team      TEXT NOT NULL CHECK (winner_team IN ('alpha', 'bravo')),
   alpha_score      INTEGER NOT NULL DEFAULT 0,
@@ -66,3 +66,24 @@ CREATE INDEX IF NOT EXISTS idx_match_players_user
 
 CREATE INDEX IF NOT EXISTS idx_match_players_match
   ON match_players (match_id);
+
+-- 4. Public hosted multiplayer rooms visible anywhere
+CREATE TABLE IF NOT EXISTS online_rooms (
+  room_code    TEXT PRIMARY KEY,
+  host_user_id TEXT NOT NULL,
+  host_name    TEXT NOT NULL,
+  map_id       TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+  mode         TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
+  alpha_name   TEXT NOT NULL DEFAULT 'Alpha',
+  bravo_name   TEXT NOT NULL DEFAULT 'Bravo',
+  status       TEXT NOT NULL DEFAULT 'lobby' CHECK (status IN ('lobby', 'playing', 'ended')),
+  player_count INTEGER NOT NULL DEFAULT 1,
+  alpha_count  INTEGER NOT NULL DEFAULT 1,
+  bravo_count  INTEGER NOT NULL DEFAULT 0,
+  max_players  INTEGER NOT NULL DEFAULT 12,
+  updated_at   INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_online_rooms_updated
+  ON online_rooms (updated_at DESC);

@@ -4,7 +4,7 @@ export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
 export type Difficulty = 'standard' | 'veteran' | 'elite';
 
-export type MapId = 'outpost' | 'harbor' | 'arctic';
+export type MapId = 'outpost' | 'harbor' | 'arctic' | 'highway';
 
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 
@@ -27,7 +27,7 @@ export interface MapConfig {
   captureZone: { x: number; z: number; radius: number };
 }
 
-export const MAP_ORDER: MapId[] = ['outpost', 'harbor', 'arctic'];
+export const MAP_ORDER: MapId[] = ['outpost', 'harbor', 'arctic', 'highway'];
 
 export const MAP_CONFIGS: Record<MapId, MapConfig> = {
   outpost: {
@@ -55,6 +55,15 @@ export const MAP_CONFIGS: Record<MapId, MapConfig> = {
     subtitle: 'Alpine radar base · long bunker sightlines',
     halfW: 36,
     halfL: 42,
+    captureZone: { x: 0, z: 0, radius: 7.5 },
+  },
+  highway: {
+    id: 'highway',
+    label: 'NY Highway I-95',
+    shortLabel: 'I-95 NY',
+    subtitle: 'Interstate 95 · urban highway overpass',
+    halfW: 34,
+    halfL: 46,
     captureZone: { x: 0, z: 0, radius: 7.5 },
   },
 };
@@ -302,6 +311,7 @@ export interface HudSnapshot {
   modelLoaded: boolean;
   modelError: string | null;
   spectateName: string | null;
+  teamNames: { alpha: string; bravo: string };
 }
 
 export interface DifficultyConfig {

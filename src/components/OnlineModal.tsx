@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Copy, LogOut, RefreshCw, Trophy, User, Users, X } from 'lucide-react';
 import {
+  apiFetchRooms,
   apiGetLeaderboard,
   apiGetMe,
   apiHealth,
@@ -67,7 +68,8 @@ export function OnlineModal({
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [roomMap, setRoomMap] = useState<MapId>(defaultMapId);
   const [roomMode, setRoomMode] = useState<GameMode>(defaultMode);
-  const [isPrivate, setIsPrivate] = useState(false);
+  const [alphaNameInput, setAlphaNameInput] = useState('Alpha');
+  const [bravoNameInput, setBravoNameInput] = useState('Bravo');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
@@ -100,6 +102,26 @@ export function OnlineModal({
       .catch(() => {})
       .finally(() => setLbBusy(false));
   }, [open, tab]);
+
+  useEffect(() => {
+    if (!open || tab !== 'online' || room) return;
+    const poll = () => {
+      void apiFetchRooms().then((list) => onRoomsRefresh(list));
+      if (netClient.isConnected()) {
+        netClient.send({ type: 'room:list' });
+      }
+    };
+    poll();
+    const id = window.setInterval(poll, 5000);
+    return () => window.clearInterval(id);
+  }, [open, tab, room, netClient, onRoomsRefresh]);
+
+  useEffect(() => {
+    if (room) {
+      setAlphaNameInput(room.alphaName || 'Alpha');
+      setBravoNameInput(room.bravoName || 'Bravo');
+    }
+  }, [room?.code, room?.alphaName, room?.bravoName]);
 
   useEffect(() => {
     if (!open) return;
@@ -153,9 +175,8 @@ export function OnlineModal({
       netClient.send({ type: 'room:list' });
     }
     try {
-      const res = await fetch('/api/rooms');
-      const data = (await res.json()) as { rooms?: PublicRoomSummary[] };
-      if (data.rooms) onRoomsRefresh(data.rooms);
+      const list = await apiFetchRooms();
+      onRoomsRefresh(list);
     } catch {
       // ignore
     }
@@ -168,7 +189,14 @@ export function OnlineModal({
 
   const handleCreateRoom = () => {
     setLobbyError(null);
-    netClient.send({ type: 'room:create', mapId: roomMap, mode: roomMode, isPrivate });
+    netClient.send({
+      type: 'room:create',
+      mapId: roomMap,
+      mode: roomMode,
+      alphaName: alphaNameInput.trim() || 'Alpha',
+      bravoName: bravoNameInput.trim() || 'Bravo',
+      isPrivate: false,
+    });
   };
 
   const handleJoinRoom = (code?: string) => {
@@ -190,10 +218,21 @@ export function OnlineModal({
     netClient.send({ type: 'room:switchTeam', team });
   };
 
-  const handleHostConfig = (nextMap: MapId, nextMode: GameMode) => {
+  const handleHostConfig = (
+    nextMap: MapId,
+    nextMode: GameMode,
+    nextAlphaName?: string,
+    nextBravoName?: string,
+  ) => {
     setRoomMap(nextMap);
     setRoomMode(nextMode);
-    netClient.send({ type: 'room:config', mapId: nextMap, mode: nextMode });
+    netClient.send({
+      type: 'room:config',
+      mapId: nextMap,
+      mode: nextMode,
+      alphaName: nextAlphaName ?? alphaNameInput,
+      bravoName: nextBravoName ?? bravoNameInput,
+    });
   };
 
   const handleStartMatch = () => {
@@ -203,6 +242,9 @@ export function OnlineModal({
   const isHost = Boolean(room && user && room.hostUserId === user.user_id);
   const alphaPlayers = room?.players.filter((p) => p.team === 'alpha') ?? [];
   const bravoPlayers = room?.players.filter((p) => p.team === 'bravo') ?? [];
+  const targetPerTeam = Math.max(3, Math.min(6, Math.max(alphaPlayers.length, bravoPlayers.length)));
+  const alphaNpcFill = Math.max(0, targetPerTeam - alphaPlayers.length);
+  const bravoNpcFill = Math.max(0, targetPerTeam - bravoPlayers.length);
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#0e0d0b]/82">
@@ -493,6 +535,31 @@ export function OnlineModal({
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-[10px] font-mono text-[#7dd3fc] uppercase">
+                  <span>Team 1 Name</span>
+                  <input
+                    type="text"
+                    maxLength={18}
+                    value={alphaNameInput}
+                    onChange={(e) => setAlphaNameInput(e.target.value)}
+                    placeholder="Alpha"
+                    className="px-2.5 py-1.5 rounded bg-[#12110e] border border-[#38bdf8]/35 text-xs font-sans text-[#f7f3ea] focus:outline-none focus:border-[#38bdf8]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[10px] font-mono text-[#fca5a5] uppercase">
+                  <span>Team 2 Name</span>
+                  <input
+                    type="text"
+                    maxLength={18}
+                    value={bravoNameInput}
+                    onChange={(e) => setBravoNameInput(e.target.value)}
+                    placeholder="Bravo"
+                    className="px-2.5 py-1.5 rounded bg-[#12110e] border border-[#ef4444]/35 text-xs font-sans text-[#f7f3ea] focus:outline-none focus:border-[#ef4444]"
+                  />
+                </label>
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -506,17 +573,8 @@ export function OnlineModal({
                   onClick={handleCreateRoom}
                   className="flex-1 min-w-[130px] py-2.5 rounded bg-[#38bdf8] text-[#0c1a24] font-semibold text-sm hover:bg-[#7dd3fc] cursor-pointer"
                 >
-                  Create Room
+                  Create Public Room
                 </button>
-                <label className="flex items-center gap-1.5 text-xs text-[#cfc7b8] px-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isPrivate}
-                    onChange={(e) => setIsPrivate(e.target.checked)}
-                    className="accent-[#e5a93c]"
-                  />
-                  Private
-                </label>
               </div>
 
               <div className="flex items-center gap-2">
@@ -609,37 +667,59 @@ export function OnlineModal({
               </div>
 
               {isHost && room.status === 'lobby' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={room.mapId}
-                    onChange={(e) => handleHostConfig(e.target.value as MapId, room.mode)}
-                    className="px-2.5 py-1.5 rounded bg-[#12110e] border border-white/15 text-xs text-[#f7f3ea]"
-                  >
-                    {MAP_ORDER.map((mId) => (
-                      <option key={mId} value={mId}>{MAP_CONFIGS[mId].label}</option>
-                    ))}
-                  </select>
-                  <select
-                    value={room.mode}
-                    onChange={(e) => handleHostConfig(room.mapId, e.target.value as GameMode)}
-                    className="px-2.5 py-1.5 rounded bg-[#12110e] border border-white/15 text-xs text-[#f7f3ea]"
-                  >
-                    {MODE_ORDER.map((modeId) => (
-                      <option key={modeId} value={modeId}>{MODE_CONFIGS[modeId].label}</option>
-                    ))}
-                  </select>
+                <div className="flex flex-col gap-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={room.mapId}
+                      onChange={(e) => handleHostConfig(e.target.value as MapId, room.mode)}
+                      className="px-2.5 py-1.5 rounded bg-[#12110e] border border-white/15 text-xs text-[#f7f3ea]"
+                    >
+                      {MAP_ORDER.map((mId) => (
+                        <option key={mId} value={mId}>{MAP_CONFIGS[mId].label}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={room.mode}
+                      onChange={(e) => handleHostConfig(room.mapId, e.target.value as GameMode)}
+                      className="px-2.5 py-1.5 rounded bg-[#12110e] border border-white/15 text-xs text-[#f7f3ea]"
+                    >
+                      {MODE_ORDER.map((modeId) => (
+                        <option key={modeId} value={modeId}>{MODE_CONFIGS[modeId].label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      maxLength={18}
+                      value={alphaNameInput}
+                      onChange={(e) => setAlphaNameInput(e.target.value)}
+                      onBlur={() => handleHostConfig(room.mapId, room.mode, alphaNameInput, bravoNameInput)}
+                      placeholder="Team 1 name"
+                      className="px-2.5 py-1.5 rounded bg-[#12110e] border border-[#38bdf8]/40 text-xs text-[#7dd3fc] focus:outline-none focus:border-[#38bdf8]"
+                    />
+                    <input
+                      type="text"
+                      maxLength={18}
+                      value={bravoNameInput}
+                      onChange={(e) => setBravoNameInput(e.target.value)}
+                      onBlur={() => handleHostConfig(room.mapId, room.mode, alphaNameInput, bravoNameInput)}
+                      placeholder="Team 2 name"
+                      className="px-2.5 py-1.5 rounded bg-[#12110e] border border-[#ef4444]/40 text-xs text-[#fca5a5] focus:outline-none focus:border-[#ef4444]"
+                    />
+                  </div>
                 </div>
               )}
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="p-2.5 rounded bg-[#12110e] border border-[#38bdf8]/35 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-[#7dd3fc]">
-                    <span>Alpha ({alphaPlayers.length}/6)</span>
+                    <span className="truncate">{room.alphaName} ({alphaPlayers.length}/{targetPerTeam})</span>
                     {room.status === 'lobby' && (
                       <button
                         type="button"
                         onClick={() => handleSwitchTeam('alpha')}
-                        className="text-[10px] font-mono underline cursor-pointer"
+                        className="text-[10px] font-mono underline cursor-pointer shrink-0"
                       >
                         Join
                       </button>
@@ -650,21 +730,21 @@ export function OnlineModal({
                       {p.username} {p.userId === room.hostUserId ? '★' : ''}
                     </div>
                   ))}
-                  {alphaPlayers.length < 6 && (
+                  {alphaNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
-                      +{6 - alphaPlayers.length} AI squad fill
+                      +{alphaNpcFill} NPC fill (min 3v3)
                     </div>
                   )}
                 </div>
 
                 <div className="p-2.5 rounded bg-[#12110e] border border-[#ef4444]/35 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between text-xs font-semibold text-[#fca5a5]">
-                    <span>Bravo ({bravoPlayers.length}/6)</span>
+                    <span className="truncate">{room.bravoName} ({bravoPlayers.length}/{targetPerTeam})</span>
                     {room.status === 'lobby' && (
                       <button
                         type="button"
                         onClick={() => handleSwitchTeam('bravo')}
-                        className="text-[10px] font-mono underline cursor-pointer"
+                        className="text-[10px] font-mono underline cursor-pointer shrink-0"
                       >
                         Join
                       </button>
@@ -675,9 +755,9 @@ export function OnlineModal({
                       {p.username} {p.userId === room.hostUserId ? '★' : ''}
                     </div>
                   ))}
-                  {bravoPlayers.length < 6 && (
+                  {bravoNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
-                      +{6 - bravoPlayers.length} AI squad fill
+                      +{bravoNpcFill} NPC fill (min 3v3)
                     </div>
                   )}
                 </div>

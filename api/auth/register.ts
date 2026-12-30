@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  buildSessionCookieHeader,
   checkAuthRateLimit,
   createSessionToken,
   hashPassword,
@@ -100,6 +101,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
 
     const user = toPublicProfile(created.rows[0] as unknown as Record<string, unknown>);
     const token = createSessionToken(user.user_id, user.username);
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
     sendJson(res, 201, { token, user });
   } catch (err) {
     console.error('[api/auth/register] error:', err instanceof Error ? err.message : 'unknown');

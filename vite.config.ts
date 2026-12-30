@@ -64,6 +64,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,glb,mp3}'],
+          globIgnores: ['**/models/ny_highway_i95.glb'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],

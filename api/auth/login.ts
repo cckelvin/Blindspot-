@@ -1,4 +1,5 @@
 import {
+  buildSessionCookieHeader,
   checkAuthRateLimit,
   createSessionToken,
   verifyPassword,
@@ -74,6 +75,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
 
     const user = toPublicProfile(row);
     const token = createSessionToken(user.user_id, user.username);
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
     sendJson(res, 200, { token, user });
   } catch (err) {
     console.error('[api/auth/login] error:', err instanceof Error ? err.message : 'unknown');

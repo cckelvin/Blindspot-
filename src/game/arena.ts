@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fetchCachedAssetBuffer } from './assetCache';
 import {
   buildThemedGroundTexture,
   buildThemedSkyTexture,
@@ -12,6 +14,69 @@ import {
   type ObstacleBox,
   type Team,
 } from './types';
+
+let cachedHighwayPromise: Promise<THREE.Group | null> | null = null;
+const HIGHWAY_GLB_URL = '/models/ny_highway_i95.glb';
+
+function loadHighwayModel(): Promise<THREE.Group | null> {
+  if (!cachedHighwayPromise) {
+    cachedHighwayPromise = (async () => {
+      try {
+        const buffer = await fetchCachedAssetBuffer(HIGHWAY_GLB_URL);
+        const loader = new GLTFLoader();
+        const gltf = await loader.parseAsync(buffer, '/models/');
+        const root = gltf.scene;
+        root.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(root);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        // Scale the highway corridor so it spans ~140m cleanly around the combat arena
+        const horizontalSpan = Math.max(size.x, size.z, 1);
+        const scale = 148 / horizontalSpan;
+        root.scale.setScalar(scale);
+
+        // Recompute scaled bounds to center X/Z and place the road deck neatly near y = -0.15
+        root.updateMatrixWorld(true);
+        const scaledBox = new THREE.Box3().setFromObject(root);
+        const scaledCenter = new THREE.Vector3();
+        scaledBox.getCenter(scaledCenter);
+        root.position.x -= scaledCenter.x;
+        root.position.z -= scaledCenter.z;
+        // Seat the highway deck close to the playable ground plane while keeping skyline visible
+        root.position.y -= scaledBox.min.y + 1.8;
+
+        // If wider along X than Z, rotate 90deg so highway runs along the arena's Z battle axis
+        if (size.x > size.z * 1.15) {
+          root.rotation.y = Math.PI / 2;
+          root.updateMatrixWorld(true);
+          const rotBox = new THREE.Box3().setFromObject(root);
+          const rotCenter = new THREE.Vector3();
+          rotBox.getCenter(rotCenter);
+          root.position.x -= rotCenter.x;
+          root.position.z -= rotCenter.z;
+        }
+
+        root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            mesh.receiveShadow = true;
+            mesh.castShadow = false;
+          }
+        });
+
+        return root;
+      } catch (err) {
+        cachedHighwayPromise = null;
+        console.warn('[arena] NY Highway I-95 GLB failed to load:', err);
+        return null;
+      }
+    })();
+  }
+  return cachedHighwayPromise;
+}
 
 export interface ArenaData {
   mapId: MapId;
@@ -74,6 +139,14 @@ export function buildArena(
     disposables.push(themed.albedo, themed.roughness, skyTex);
     scene.background = new THREE.Color(0xc8dcf0);
     scene.fog = new THREE.FogExp2(0xc8dcf0, 0.0072);
+  } else if (mapId === 'highway') {
+    const themed = buildThemedGroundTexture('harbor', maxAniso);
+    groundAlbedoTex = themed.albedo;
+    groundRoughTex = themed.roughness;
+    skyTex = buildThemedSkyTexture('harbor');
+    disposables.push(themed.albedo, themed.roughness, skyTex);
+    scene.background = new THREE.Color(0x9cb4c8);
+    scene.fog = new THREE.FogExp2(0x9cb4c8, 0.0052);
   } else {
     scene.background = new THREE.Color(0xd9c7ad);
     scene.fog = new THREE.FogExp2(0xd8c6aa, 0.0082);
@@ -165,7 +238,14 @@ export function buildArena(
   }
 
   // Central compacted courtyard / tarmac pad
-  const padColor = mapId === 'harbor' ? 0x4b535c : mapId === 'arctic' ? 0xb9ccd9 : 0xbda788;
+  const padColor =
+    mapId === 'highway'
+      ? 0x2f3338
+      : mapId === 'harbor'
+        ? 0x4b535c
+        : mapId === 'arctic'
+          ? 0xb9ccd9
+          : 0xbda788;
   const padGeo = new THREE.PlaneGeometry(halfW * 1.62, halfL * 1.68);
   const padMat = new THREE.MeshStandardMaterial({
     color: padColor,
@@ -676,7 +756,71 @@ export function buildArena(
   let spawnPoints: ArenaData['spawnPoints'];
   let playerSpawn = { x: 0, z: 36, yaw: 0 };
 
-  if (mapId === 'harbor') {
+  let disposed = false;
+
+  if (mapId === 'highway') {
+    // === NY HIGHWAY I-95: Cached 3D Interstate GLB + Tactical Road Barricades ===
+    void loadHighwayModel().then((template) => {
+      if (disposed || !template) return;
+      const clone = template.clone(true);
+      group.add(clone);
+    });
+
+    // Highway median concrete jersey barriers & wrecked-cargo cover along I-95 lanes
+    addJerseyBarrier('hwy_med_n1', 0, -20, 6.4, false, true);
+    addJerseyBarrier('hwy_med_n2', 0, -8, 6.4, false, true);
+    addJerseyBarrier('hwy_med_s1', 0, 8, 6.4, false, true);
+    addJerseyBarrier('hwy_med_s2', 0, 20, 6.4, false, true);
+
+    addContainer('hwy_truck_w1', -12, -14, 2.9, 9.6, 'red', false);
+    addContainer('hwy_truck_e1', 12, 14, 2.9, 9.6, 'blue', false);
+    addContainer('hwy_truck_w2', -14, 15, 2.9, 8.8, 'sand', false);
+    addContainer('hwy_truck_e2', 14, -15, 2.9, 8.8, 'olive', false);
+
+    addJerseyBarrier('hwy_bar_wl', -20, 0, 6.2, true, true);
+    addJerseyBarrier('hwy_bar_er', 20, 0, 6.2, true, true);
+    addSandbagWall('hwy_chk_nw', -8, -27, 5.2, true);
+    addSandbagWall('hwy_chk_ne', 8, -27, 5.2, true);
+    addSandbagWall('hwy_chk_sw', -8, 27, 5.2, true);
+    addSandbagWall('hwy_chk_se', 8, 27, 5.2, true);
+    addCrateCluster('hwy_c_mid_w', -5.6, -2.5, true);
+    addCrateCluster('hwy_c_mid_e', 5.6, 2.5, true);
+
+    addTeamPylon(-22, -39, bravoTrimMat);
+    addTeamPylon(22, -39, bravoTrimMat);
+    addTeamPylon(-22, 39, alphaTrimMat);
+    addTeamPylon(22, 39, alphaTrimMat);
+
+    coverNodes = [
+      { x: -3.2, z: -8, lane: 'mid', side: 'bravo' },
+      { x: 3.2, z: 8, lane: 'mid', side: 'alpha' },
+      { x: -12, z: -6, lane: 'left', side: 'bravo' },
+      { x: -14, z: 6, lane: 'left', side: 'alpha' },
+      { x: 14, z: -6, lane: 'right', side: 'bravo' },
+      { x: 12, z: 6, lane: 'right', side: 'alpha' },
+      { x: -8, z: -24, lane: 'left', side: 'bravo' },
+      { x: 8, z: 24, lane: 'right', side: 'alpha' },
+    ];
+    spawnPoints = {
+      alpha: [
+        { x: -16, z: 36, role: 'flank' },
+        { x: -8, z: 34, role: 'scout' },
+        { x: -2.5, z: 36, role: 'support' },
+        { x: 2.5, z: 36, role: 'support' },
+        { x: 8, z: 34, role: 'scout' },
+        { x: 16, z: 36, role: 'flank' },
+      ],
+      bravo: [
+        { x: -16, z: -36, role: 'flank' },
+        { x: -8, z: -34, role: 'scout' },
+        { x: -2.5, z: -36, role: 'support' },
+        { x: 2.5, z: -36, role: 'support' },
+        { x: 8, z: -34, role: 'scout' },
+        { x: 16, z: -36, role: 'flank' },
+      ],
+    };
+    playerSpawn = { x: 0, z: 39, yaw: 0 };
+  } else if (mapId === 'harbor') {
     // === HARBOR YARD: Tight Cargo Container Canyons + Central Pier ===
     addContainer('harb_mid_w', -10.5, 0, 2.8, 10.5, 'red', true);
     addContainer('harb_mid_e', 10.5, 0, 2.8, 10.5, 'blue', true);
@@ -892,7 +1036,7 @@ export function buildArena(
   perimeterWall('bound_e', halfW + 1.2, 0, 2.2, halfL * 2 + 4);
 
   // Horizon landmarks: Mesa Cliffs (Outpost) or Glacial Peaks (Arctic)
-  if (mapId !== 'harbor') {
+  if (mapId !== 'harbor' && mapId !== 'highway') {
     const rockGeo = new THREE.DodecahedronGeometry(1, 1);
     disposables.push(rockGeo);
     const cliffCount = 48;
@@ -1009,6 +1153,7 @@ export function buildArena(
       }
     },
     dispose: () => {
+      disposed = true;
       scene.remove(group);
       envTarget.dispose();
       disposables.forEach((d) => d.dispose());

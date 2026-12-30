@@ -1,4 +1,4 @@
-import { extractBearerToken, verifySessionToken } from '../../server/auth.ts';
+import { createSessionToken, extractTokenFromHeaders, verifySessionToken } from '../../server/auth.ts';
 import {
   ensureDatabaseSchema,
   getTursoClient,
@@ -13,8 +13,8 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     return;
   }
 
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
-  const session = verifySessionToken(extractBearerToken(authHeader));
+  const token = extractTokenFromHeaders(req.headers);
+  const session = verifySessionToken(token);
   if (!session) {
     sendJson(res, 401, { error: 'Authentication required' });
     return;
@@ -75,7 +75,8 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       };
     });
 
-    sendJson(res, 200, { user, recentMatches });
+    const freshToken = createSessionToken(user.user_id, user.username);
+    sendJson(res, 200, { token: freshToken, user, recentMatches });
   } catch (err) {
     console.error('[api/auth/me] error:', err instanceof Error ? err.message : 'unknown');
     sendJson(res, 500, { error: 'Failed to load profile.' });
