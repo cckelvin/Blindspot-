@@ -31,6 +31,25 @@ import {
   type WeaponId,
 } from './types';
 import { createWeaponViewRig, type WeaponViewRig } from './weapons';
+import type { NetRoomPlayer, NetRoomState, ServerEvent, StrikeSixNetClient } from './net';
+
+interface RemotePlayerEntity {
+  userId: string;
+  username: string;
+  team: Team;
+  visual: TroopVisual;
+  pos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  yaw: number;
+  targetYaw: number;
+  crouching: boolean;
+  sprinting: boolean;
+  weaponId: WeaponId;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  lastTurnRate: number;
+}
 
 interface NpcEntity {
   id: string;
@@ -231,6 +250,17 @@ export class StrikeSixEngine {
   private npcById = new Map<string, NpcEntity>();
   private modelLoaded = false;
   private modelError: string | null = null;
+
+  // Online Multiplayer State
+  private netClient: StrikeSixNetClient | null = null;
+  private netUnsub: (() => void) | null = null;
+  private onlineRoomCode: string | null = null;
+  private onlineHostUserId: string | null = null;
+  private onlineSelfUserId: string | null = null;
+  private onlineTeam: Team = 'alpha';
+  private remotePlayers = new Map<string, RemotePlayerEntity>();
+  private remoteHitboxes: THREE.Object3D[] = [];
+  private netMoveAccum = 0;
 
   // VFX Pools
   private tracers: TracerEffect[] = [];
@@ -639,6 +669,265 @@ export class StrikeSixEngine {
     this.emitHud(true);
   }
 
+  public startOnlineMatch(netClient: StrikeSixNetClient, room: NetRoomState, selfUserId: string) {
+    this.audio.unlock();
+    this.detachOnlineSession();
+    this.netClient = netClient;
+    this.onlineRoomCode = room.code;
+    this.onlineHostUserId = room.hostUserId;
+    this.onlineSelfUserId = selfUserId;
+
+    const selfEntry = room.players.find((p) => p.userId === selfUserId);
+    this.onlineTeam = selfEntry?.team ?? 'alpha';
+
+    if (this.mapId !== room.mapId) {
+      this.mapId = room.mapId;
+      this.arena.dispose();
+      this.arena = buildArena(
+        this.scene,
+        this.renderer,
+        this.textures,
+        this.isSoftwareGl,
+        this.mapId,
+        this.maxAniso,
+      );
+      this.spawnSquadEntities();
+    }
+    this.mode = room.mode;
+    this.roundNumber = 1;
+    this.alphaRounds = 0;
+    this.bravoRounds = 0;
+    this.alphaScore = room.alphaScore;
+    this.bravoScore = room.bravoScore;
+    this.captureProgress = 0;
+    this.captureOwner = null;
+    this.killFeed = [];
+    this.stats = this.createEmptyStats();
+    this.squadOrder = 'advance';
+    this.resetRoundEntities();
+
+    if (selfEntry) {
+      this.playerPos.set(selfEntry.x, selfEntry.y, selfEntry.z);
+      this.playerYaw = selfEntry.yaw;
+    }
+
+    for (const p of room.players) {
+      if (p.userId !== selfUserId) {
+        this.upsertRemotePlayer(p);
+      }
+    }
+
+    this.netUnsub = netClient.onEvent((ev) => this.handleNetEvent(ev));
+    this.phase = 'playing';
+    this.weaponRig.root.visible = true;
+    this.requestPointerLock();
+    this.emitHud(true);
+  }
+
+  public leaveOnlineMatch() {
+    this.detachOnlineSession();
+    this.returnToTitle();
+  }
+
+  private detachOnlineSession() {
+    if (this.netUnsub) {
+      this.netUnsub();
+      this.netUnsub = null;
+    }
+    this.netClient = null;
+    this.onlineRoomCode = null;
+    this.onlineHostUserId = null;
+    this.onlineSelfUserId = null;
+    this.onlineTeam = 'alpha';
+    for (const rp of this.remotePlayers.values()) {
+      this.scene.remove(rp.visual.root);
+    }
+    this.remotePlayers.clear();
+    this.remoteHitboxes = [];
+  }
+
+  private upsertRemotePlayer(p: NetRoomPlayer) {
+    if (!this.troopTemplate) return;
+    const existing = this.remotePlayers.get(p.userId);
+    if (existing) {
+      existing.targetPos.set(p.x, p.y, p.z);
+      existing.targetYaw = p.yaw;
+      existing.crouching = p.crouching;
+      existing.sprinting = p.sprinting;
+      existing.weaponId = p.weaponId;
+      existing.hp = p.hp;
+      existing.alive = p.alive;
+      existing.visual.root.visible = p.alive;
+      existing.visual.setHpRatio(p.hp / Math.max(1, p.maxHp), p.alive && p.hp < p.maxHp);
+      return;
+    }
+    const visual = createTroopVisual(
+      this.troopTemplate,
+      p.team,
+      p.userId,
+      this.textures,
+      this.isSoftwareGl,
+    );
+    visual.root.position.set(p.x, p.y, p.z);
+    for (const hb of [visual.headHitbox, visual.bodyHitbox]) {
+      hb.userData.isRemotePlayer = true;
+      hb.userData.remoteUserId = p.userId;
+      hb.userData.team = p.team;
+      this.remoteHitboxes.push(hb);
+    }
+    visual.root.visible = p.alive;
+    this.scene.add(visual.root);
+    this.remotePlayers.set(p.userId, {
+      userId: p.userId,
+      username: p.username,
+      team: p.team,
+      visual,
+      pos: new THREE.Vector3(p.x, p.y, p.z),
+      targetPos: new THREE.Vector3(p.x, p.y, p.z),
+      yaw: p.yaw,
+      targetYaw: p.yaw,
+      crouching: p.crouching,
+      sprinting: p.sprinting,
+      weaponId: p.weaponId,
+      hp: p.hp,
+      maxHp: p.maxHp,
+      alive: p.alive,
+      lastTurnRate: 0,
+    });
+  }
+
+  private removeRemotePlayer(userId: string) {
+    const rp = this.remotePlayers.get(userId);
+    if (!rp) return;
+    this.scene.remove(rp.visual.root);
+    this.remoteHitboxes = this.remoteHitboxes.filter((hb) => hb.userData.remoteUserId !== userId);
+    this.remotePlayers.delete(userId);
+  }
+
+  private handleNetEvent(ev: ServerEvent) {
+    if (!this.onlineRoomCode) return;
+    if (ev.type === 'player:joined') {
+      if (ev.player.userId !== this.onlineSelfUserId) {
+        this.upsertRemotePlayer(ev.player);
+      }
+      this.onlineHostUserId = ev.room.hostUserId;
+    } else if (ev.type === 'player:left') {
+      this.removeRemotePlayer(ev.userId);
+      this.onlineHostUserId = ev.room.hostUserId;
+    } else if (ev.type === 'player:moved') {
+      const rp = this.remotePlayers.get(ev.userId);
+      if (!rp) return;
+      rp.targetPos.set(ev.x, ev.y, ev.z);
+      rp.targetYaw = ev.yaw;
+      rp.crouching = ev.crouching;
+      rp.sprinting = ev.sprinting;
+      rp.weaponId = ev.weaponId;
+    } else if (ev.type === 'player:fired') {
+      const origin = new THREE.Vector3(ev.ox, ev.oy, ev.oz);
+      const target = new THREE.Vector3(ev.tx, ev.ty, ev.tz);
+      this.spawnTracer(origin, target, 0xffd08a, 0.09);
+      const dist = origin.distanceTo(this.camera.position);
+      this.audio.playGunshot(ev.weaponId, Math.max(0.08, 1 - dist / 90), dist);
+    } else if (ev.type === 'player:damaged') {
+      if (this.mode === 'tdm') {
+        this.alphaScore = ev.alphaScore;
+        this.bravoScore = ev.bravoScore;
+      }
+      if (ev.targetUserId === this.onlineSelfUserId) {
+        this.hp = Math.max(0, ev.targetHp);
+        this.damageSeq += 1;
+        this.audio.playDamageTaken();
+        if (ev.killed) {
+          this.playerAlive = false;
+          this.playerRespawnTimer = MODE_CONFIGS[this.mode].respawns ? MODE_CONFIGS[this.mode].respawnDelay : 0;
+          this.ads = false;
+          this.firingHeld = false;
+          this.touchFiring = false;
+          this.weaponRig.root.visible = false;
+          this.stats.deaths += 1;
+        }
+      } else {
+        const rp = this.remotePlayers.get(ev.targetUserId);
+        if (rp) {
+          rp.hp = ev.targetHp;
+          rp.alive = !ev.killed;
+          rp.visual.triggerHitFlash();
+          rp.visual.root.visible = rp.alive;
+          rp.visual.setHpRatio(rp.hp / Math.max(1, rp.maxHp), rp.alive && rp.hp < rp.maxHp);
+        }
+      }
+      if (ev.killed) {
+        this.pushKillFeed(
+          ev.attackerName,
+          ev.attackerTeam,
+          ev.targetUserId === this.onlineSelfUserId ? 'You' : ev.targetName,
+          ev.targetTeam,
+          WEAPONS[ev.weaponId]?.shortName ?? 'Rifle',
+          ev.headshot,
+        );
+      }
+      this.emitHud(true);
+    } else if (ev.type === 'player:respawned') {
+      const rp = this.remotePlayers.get(ev.userId);
+      if (rp) {
+        rp.alive = true;
+        rp.hp = ev.hp;
+        rp.pos.set(ev.x, ev.y, ev.z);
+        rp.targetPos.set(ev.x, ev.y, ev.z);
+        rp.yaw = ev.yaw;
+        rp.targetYaw = ev.yaw;
+        rp.visual.root.position.set(ev.x, ev.y, ev.z);
+        rp.visual.root.visible = true;
+        rp.visual.setHpRatio(1, false);
+      }
+    } else if (ev.type === 'match:ended') {
+      this.alphaScore = ev.alphaScore;
+      this.bravoScore = ev.bravoScore;
+      if (this.phase === 'playing') {
+        this.endRound(ev.winnerTeam, ev.reason);
+      }
+    }
+  }
+
+  private updateRemotePlayers(dt: number) {
+    for (const rp of this.remotePlayers.values()) {
+      if (!rp.alive) {
+        rp.visual.root.visible = false;
+        continue;
+      }
+      rp.visual.root.visible = true;
+      const prevX = rp.pos.x;
+      const prevZ = rp.pos.z;
+      rp.pos.lerp(rp.targetPos, Math.min(1, dt * 12));
+      const dYaw = Math.atan2(Math.sin(rp.targetYaw - rp.yaw), Math.cos(rp.targetYaw - rp.yaw));
+      const stepYaw = dYaw * Math.min(1, dt * 12);
+      rp.yaw += stepYaw;
+      rp.lastTurnRate = THREE.MathUtils.damp(rp.lastTurnRate, stepYaw / Math.max(0.001, dt), 8, dt);
+
+      const vx = (rp.pos.x - prevX) / Math.max(0.001, dt);
+      const vz = (rp.pos.z - prevZ) / Math.max(0.001, dt);
+      const speed = Math.hypot(vx, vz);
+      const rightDot = vx * Math.cos(rp.yaw) - vz * Math.sin(rp.yaw);
+      const strafeLean = THREE.MathUtils.clamp(rightDot / 4.8, -1, 1);
+
+      rp.visual.root.position.copy(rp.pos);
+      rp.visual.updateAnimation(
+        dt,
+        this.elapsed,
+        true,
+        speed,
+        rp.yaw,
+        rp.crouching,
+        false,
+        rp.lastTurnRate,
+        strafeLean,
+      );
+      if (rp.visual.hpBarGroup.visible) {
+        rp.visual.hpBarGroup.lookAt(this.camera.position);
+      }
+    }
+  }
+
   public nextRound() {
     this.audio.unlock();
     if (this.phase === 'matchEnd') {
@@ -1021,37 +1310,99 @@ export class StrikeSixEngine {
       this.raycaster.setFromCamera(new THREE.Vector2(sx, sy), this.camera);
       this.raycaster.far = spec.range;
 
-      // Intersect enemy hitboxes & world geometry
-      const enemyHits = this.raycaster.intersectObjects(this.npcHitboxes, false);
+      // Intersect enemy NPC hitboxes, remote online player hitboxes, & world geometry
+      const enemyTeam: Team = this.onlineTeam === 'bravo' ? 'alpha' : 'bravo';
+      const combinedHitboxes =
+        this.remoteHitboxes.length > 0 ? this.npcHitboxes.concat(this.remoteHitboxes) : this.npcHitboxes;
+      const enemyHits = this.raycaster.intersectObjects(combinedHitboxes, false);
       const worldHits = this.raycaster.intersectObjects(this.arena.raycastMeshes, false);
       const closestWorld = worldHits.length > 0 ? worldHits[0] : null;
 
-      let chosenNpcHit: THREE.Intersection | null = null;
+      let chosenHit: THREE.Intersection | null = null;
       for (const h of enemyHits) {
-        if (h.object.userData.team !== 'bravo') continue;
-        const npc = this.npcById.get(h.object.userData.npcId);
-        if (!npc || !npc.alive) continue;
+        if (h.object.userData.team !== enemyTeam) continue;
+        if (h.object.userData.isRemotePlayer) {
+          const rp = this.remotePlayers.get(h.object.userData.remoteUserId);
+          if (!rp || !rp.alive) continue;
+        } else {
+          const npc = this.npcById.get(h.object.userData.npcId);
+          if (!npc || !npc.alive) continue;
+        }
         if (closestWorld && h.distance > closestWorld.distance) break;
-        chosenNpcHit = h;
+        chosenHit = h;
         break;
       }
 
-      if (chosenNpcHit) {
-        const npc = this.npcById.get(chosenNpcHit.object.userData.npcId)!;
-        const isHead = chosenNpcHit.object.userData.zone === 'head';
+      if (chosenHit) {
+        const isHead = chosenHit.object.userData.zone === 'head';
         const dmg = Math.round(spec.damage * (isHead ? spec.headshotMult : 1));
-        this.spawnTracer(muzzlePos, chosenNpcHit.point, isHead ? 0xffc84a : 0xffe49c, 0.11);
-        this.spawnBurst(chosenNpcHit.point, isHead ? 0xf59e0b : 0xd93830, isHead ? 10 : 6, 4.5);
+        this.spawnTracer(muzzlePos, chosenHit.point, isHead ? 0xffc84a : 0xffe49c, 0.11);
+        this.spawnBurst(chosenHit.point, isHead ? 0xf59e0b : 0xd93830, isHead ? 10 : 6, 4.5);
         anyHit = true;
         if (isHead) anyHeadshot = true;
-        const killed = this.damageNpc(npc, dmg, 'You', 'alpha', spec.shortName, isHead, true);
-        if (killed) anyKill = true;
+
+        if (chosenHit.object.userData.isRemotePlayer && this.netClient && this.onlineRoomCode) {
+          const rp = this.remotePlayers.get(chosenHit.object.userData.remoteUserId)!;
+          this.stats.damageDealt += dmg;
+          this.netClient.send({
+            type: 'player:hit',
+            targetUserId: rp.userId,
+            weaponId: this.weaponId,
+            damage: dmg,
+            headshot: isHead,
+          });
+          if (rp.hp - dmg <= 0) {
+            anyKill = true;
+            this.stats.eliminations += 1;
+            if (isHead) this.stats.headshots += 1;
+          }
+          if (p === 0) {
+            this.netClient.send({
+              type: 'player:fire',
+              weaponId: this.weaponId,
+              ox: muzzlePos.x,
+              oy: muzzlePos.y,
+              oz: muzzlePos.z,
+              tx: chosenHit.point.x,
+              ty: chosenHit.point.y,
+              tz: chosenHit.point.z,
+            });
+          }
+        } else {
+          const npc = this.npcById.get(chosenHit.object.userData.npcId)!;
+          const killed = this.damageNpc(npc, dmg, 'You', this.onlineTeam, spec.shortName, isHead, true);
+          if (killed) anyKill = true;
+        }
       } else if (closestWorld) {
         this.spawnTracer(muzzlePos, closestWorld.point, 0xffe49c, 0.1);
         this.spawnBurst(closestWorld.point, 0xd2b890, 5, 3.2);
+        if (p === 0 && this.netClient && this.onlineRoomCode) {
+          this.netClient.send({
+            type: 'player:fire',
+            weaponId: this.weaponId,
+            ox: muzzlePos.x,
+            oy: muzzlePos.y,
+            oz: muzzlePos.z,
+            tx: closestWorld.point.x,
+            ty: closestWorld.point.y,
+            tz: closestWorld.point.z,
+          });
+        }
       } else {
         _v3.copy(this.raycaster.ray.origin).addScaledVector(this.raycaster.ray.direction, 80);
         this.spawnTracer(muzzlePos, _v3, 0xffe49c, 0.09);
+        if (p === 0 && this.netClient && this.onlineRoomCode) {
+          this.netClient.send({
+            type: 'player:fire',
+            weaponId: this.weaponId,
+            ox: muzzlePos.x,
+            oy: muzzlePos.y,
+            oz: muzzlePos.z,
+            tx: _v3.x,
+            ty: _v3.y,
+            tz: _v3.z,
+          });
+        }
       }
     }
 
@@ -1249,6 +1600,22 @@ export class StrikeSixEngine {
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock();
     }
+    if (
+      matchOver &&
+      this.netClient &&
+      this.onlineRoomCode &&
+      this.onlineHostUserId &&
+      this.onlineSelfUserId === this.onlineHostUserId
+    ) {
+      this.netClient.send({
+        type: 'match:reportEnd',
+        winnerTeam: winner,
+        reason,
+        alphaScore: this.mode === 'elimination' ? this.alphaRounds : this.alphaScore,
+        bravoScore: this.mode === 'elimination' ? this.bravoRounds : this.bravoScore,
+      });
+    }
+
     this.audio.playRoundEnd(winner === 'alpha');
     this.emitHud(true);
   }
@@ -1843,6 +2210,9 @@ export class StrikeSixEngine {
         if (this.playerRespawnTimer <= 0) {
           this.resetPlayerToSpawn();
           this.weaponRig.root.visible = true;
+          if (this.netClient && this.onlineRoomCode) {
+            this.netClient.send({ type: 'player:respawn' });
+          }
           this.emitHud(true);
           return;
         }
@@ -2348,6 +2718,26 @@ export class StrikeSixEngine {
       this.updatePlayer(dt);
       if (this.phase !== 'paused') {
         this.updateNpcs(dt);
+        this.updateRemotePlayers(dt);
+      }
+      if (this.phase === 'playing' && this.playerAlive && this.netClient && this.onlineRoomCode) {
+        this.netMoveAccum += dt;
+        if (this.netMoveAccum >= 0.05) {
+          this.netMoveAccum = 0;
+          const crouching = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.touchCrouch;
+          const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && !crouching && !this.ads;
+          this.netClient.send({
+            type: 'player:move',
+            x: this.playerPos.x,
+            y: this.playerPos.y,
+            z: this.playerPos.z,
+            yaw: this.playerYaw,
+            pitch: this.playerPitch,
+            crouching,
+            sprinting,
+            weaponId: this.weaponId,
+          });
+        }
       }
       this.updateEffects(dt);
       this.renderRadar();
@@ -2377,6 +2767,7 @@ export class StrikeSixEngine {
     canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.resizeObserver?.disconnect();
 
+    this.detachOnlineSession();
     this.audio.dispose();
     this.weaponRig.dispose();
     this.arena.dispose();

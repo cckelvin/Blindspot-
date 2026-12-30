@@ -4,10 +4,18 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Gamepad2, Volume2, VolumeX } from 'lucide-react';
+import { Gamepad2, Users, Volume2, VolumeX } from 'lucide-react';
 import { MobileControls } from './components/MobileControls';
+import { OnlineModal } from './components/OnlineModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { StrikeSixEngine } from './game/engine';
+import {
+  apiGetMe,
+  StrikeSixNetClient,
+  type NetRoomState,
+  type PublicRoomSummary,
+  type UserProfile,
+} from './game/net';
 import {
   DIFFICULTY_CONFIGS,
   MAP_CONFIGS,
@@ -48,6 +56,82 @@ export default function App() {
       'ontouchstart' in window
     );
   });
+
+  // Online Multiplayer & Turso Account State (session token held strictly in JS memory)
+  const netClientRef = useRef<StrikeSixNetClient | null>(null);
+  if (!netClientRef.current) {
+    netClientRef.current = new StrikeSixNetClient();
+  }
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<UserProfile | null>(null);
+  const [activeRoom, setActiveRoom] = useState<NetRoomState | null>(null);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+
+  const authUserRef = useRef<UserProfile | null>(null);
+  authUserRef.current = authUser;
+
+  useEffect(() => {
+    const client = netClientRef.current!;
+    const unsub = client.onEvent((ev) => {
+      if (ev.type === 'auth:ok') {
+        setPublicRooms(ev.rooms);
+      } else if (ev.type === 'room:list') {
+        setPublicRooms(ev.rooms);
+      } else if (
+        ev.type === 'room:joined' ||
+        ev.type === 'room:state' ||
+        ev.type === 'player:joined' ||
+        ev.type === 'player:left'
+      ) {
+        setActiveRoom(ev.room);
+      } else if (ev.type === 'room:left') {
+        setActiveRoom(null);
+      } else if (ev.type === 'match:started') {
+        setActiveRoom(ev.room);
+        setOnlineOpen(false);
+        const uid = authUserRef.current?.user_id;
+        if (uid && engineRef.current) {
+          engineRef.current.startOnlineMatch(client, ev.room, uid);
+        }
+      } else if (ev.type === 'match:ended') {
+        setActiveRoom(ev.room);
+      }
+    });
+    return () => {
+      unsub();
+      client.disconnect();
+    };
+  }, []);
+
+  const handleAuthenticated = (token: string, user: UserProfile) => {
+    setAuthToken(token);
+    setAuthUser(user);
+    netClientRef.current?.connect(token);
+  };
+
+  const handleSignOut = () => {
+    netClientRef.current?.disconnect();
+    setAuthToken(null);
+    setAuthUser(null);
+    setActiveRoom(null);
+    engineRef.current?.leaveOnlineMatch();
+  };
+
+  const handleReturnToTitle = () => {
+    if (activeRoom) {
+      netClientRef.current?.send({ type: 'room:leave' });
+      setActiveRoom(null);
+      engineRef.current?.leaveOnlineMatch();
+    } else {
+      engineRef.current?.returnToTitle();
+    }
+    if (authToken) {
+      void apiGetMe(authToken)
+        .then((res) => setAuthUser(res.user))
+        .catch(() => {});
+    }
+  };
 
   useEffect(() => {
     const el = mountRef.current;
@@ -164,6 +248,14 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOnlineOpen(true)}
+                className="pointer-events-auto flex items-center gap-1.5 h-10 sm:h-11 px-3 sm:px-3.5 rounded-md border border-[#38bdf8]/45 bg-[#141310]/82 text-xs sm:text-sm font-medium text-[#7dd3fc] hover:bg-[#1e262e] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span>{authUser ? authUser.username : 'Online'}</span>
+              </button>
               <PWAInstallButton />
               <button
                 type="button"
@@ -261,14 +353,22 @@ export default function App() {
                 })}
               </div>
 
-              <div className="flex items-center gap-3 pt-0.5">
+              <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
                 <button
                   type="button"
                   disabled={!hud?.modelLoaded}
                   onClick={() => engineRef.current?.startMatch(hud?.difficulty ?? 'standard')}
-                  className="pointer-events-auto px-7 sm:px-8 py-2.5 sm:py-3 rounded-md bg-[#e5a93c] text-[#171410] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#f0b94f] disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="pointer-events-auto px-6 sm:px-8 py-2.5 sm:py-3 rounded-md bg-[#e5a93c] text-[#171410] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#f0b94f] disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {hud?.modelLoaded ? 'Play Match' : 'Loading Squads...'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hud?.modelLoaded}
+                  onClick={() => setOnlineOpen(true)}
+                  className="pointer-events-auto px-4 sm:px-5 py-2.5 sm:py-3 rounded-md bg-[#38bdf8]/18 border border-[#38bdf8]/50 text-[#7dd3fc] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#38bdf8]/28 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Play Online
                 </button>
                 {hud?.modelError && (
                   <span className="text-xs text-[#f0d8a8]/80">{hud.modelError}</span>
@@ -817,7 +917,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => engineRef.current?.returnToTitle()}
+                onClick={handleReturnToTitle}
                 className="w-full py-2.5 rounded border border-white/15 text-[#d9d2c4] font-medium text-sm hover:bg-white/8 cursor-pointer"
               >
                 Main Menu
@@ -881,7 +981,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => engineRef.current?.returnToTitle()}
+                onClick={handleReturnToTitle}
                 className="px-4 py-2.5 rounded border border-white/15 text-[#d9d2c4] font-medium text-sm hover:bg-white/10 cursor-pointer whitespace-nowrap"
               >
                 Menu
@@ -890,6 +990,22 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <OnlineModal
+        open={onlineOpen}
+        onClose={() => setOnlineOpen(false)}
+        netClient={netClientRef.current!}
+        user={authUser}
+        token={authToken}
+        room={activeRoom}
+        publicRooms={publicRooms}
+        defaultMapId={hud?.mapId ?? 'outpost'}
+        defaultMode={hud?.mode ?? 'tdm'}
+        onAuthenticated={handleAuthenticated}
+        onSignOut={handleSignOut}
+        onRoomChange={setActiveRoom}
+        onRoomsRefresh={setPublicRooms}
+      />
     </div>
   );
 }
