@@ -463,11 +463,11 @@ function buildSoftParticleTexture(): THREE.CanvasTexture {
 }
 
 export function buildThemedGroundTexture(
-  theme: 'harbor' | 'arctic',
+  theme: 'harbor' | 'arctic' | 'refinery',
   maxAniso: number,
 ): { albedo: THREE.CanvasTexture; roughness: THREE.CanvasTexture } {
   const size = 512;
-  const rand = createSeededRandom(theme === 'harbor' ? 733 : 907);
+  const rand = createSeededRandom(theme === 'harbor' ? 733 : theme === 'arctic' ? 907 : 619);
 
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
@@ -531,7 +531,7 @@ export function buildThemedGroundTexture(
       ctx.fillStyle = rand() > 0.5 ? 'rgba(34,38,44,0.28)' : 'rgba(148,158,170,0.2)';
       ctx.fillRect(x, y, 1 + rand() * 2, 1 + rand() * 2);
     }
-  } else {
+  } else if (theme === 'arctic') {
     // Sunlit packed alpine snow with wind drifts
     ctx.fillStyle = '#dce6ef';
     ctx.fillRect(0, 0, size, size);
@@ -569,6 +569,49 @@ export function buildThemedGroundTexture(
       ctx.fillStyle = rand() > 0.55 ? 'rgba(255,255,255,0.45)' : 'rgba(148,172,196,0.22)';
       ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 2, 1 + rand() * 2);
     }
+  } else {
+    // Mesa Refinery sun-baked red-ochre canyon earth + oil-stained concrete yard patches
+    ctx.fillStyle = '#9c6e4b';
+    ctx.fillRect(0, 0, size, size);
+    rctx.fillStyle = '#cecece';
+    rctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 58; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 24 + rand() * 76;
+      const oilPatch = rand() < 0.28;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(
+        0,
+        oilPatch
+          ? 'rgba(46, 38, 32, 0.36)'
+          : rand() > 0.5
+            ? 'rgba(182, 128, 84, 0.30)'
+            : 'rgba(128, 82, 52, 0.26)',
+      );
+      g.addColorStop(1, 'rgba(156, 110, 75, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (oilPatch) {
+        const rg = rctx.createRadialGradient(x, y, 2, x, y, r);
+        rg.addColorStop(0, 'rgba(90, 90, 90, 0.55)');
+        rg.addColorStop(1, 'rgba(206, 206, 206, 0)');
+        rctx.fillStyle = rg;
+        rctx.beginPath();
+        rctx.arc(x, y, r, 0, Math.PI * 2);
+        rctx.fill();
+      }
+    }
+
+    for (let i = 0; i < 4200; i++) {
+      ctx.fillStyle =
+        rand() > 0.52 ? 'rgba(68, 44, 28, 0.26)' : 'rgba(218, 172, 128, 0.22)';
+      ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 2.4, 1 + rand() * 2.4);
+    }
   }
 
   const albedo = finalizeColorTex(albedoCanvas, maxAniso, 18, 18);
@@ -581,7 +624,7 @@ export function buildThemedGroundTexture(
   return { albedo, roughness };
 }
 
-export function buildThemedSkyTexture(theme: 'harbor' | 'arctic'): THREE.CanvasTexture {
+export function buildThemedSkyTexture(theme: 'harbor' | 'arctic' | 'refinery'): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
   const canvas = document.createElement('canvas');
@@ -597,6 +640,13 @@ export function buildThemedSkyTexture(theme: 'harbor' | 'arctic'): THREE.CanvasT
     grad.addColorStop(0.52, '#c7b8a8');
     grad.addColorStop(0.58, '#5e7382');
     grad.addColorStop(1.0, '#2a3c4a');
+  } else if (theme === 'refinery') {
+    grad.addColorStop(0.0, '#233b5d');
+    grad.addColorStop(0.26, '#5c6b86');
+    grad.addColorStop(0.44, '#c78c68');
+    grad.addColorStop(0.52, '#edc18b');
+    grad.addColorStop(0.58, '#b8764c');
+    grad.addColorStop(1.0, '#6a422c');
   } else {
     grad.addColorStop(0.0, '#1f4f85');
     grad.addColorStop(0.28, '#5b95cb');
@@ -608,14 +658,21 @@ export function buildThemedSkyTexture(theme: 'harbor' | 'arctic'): THREE.CanvasT
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  const rand = createSeededRandom(theme === 'harbor' ? 515 : 811);
+  const rand = createSeededRandom(theme === 'harbor' ? 515 : theme === 'refinery' ? 647 : 811);
   for (let i = 0; i < 48; i++) {
     const cx = rand() * w;
     const cy = h * (0.12 + rand() * 0.3);
     const rw = 70 + rand() * 170;
     const rh = 10 + rand() * 24;
     const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, rw);
-    g.addColorStop(0, theme === 'harbor' ? 'rgba(220, 228, 236, 0.28)' : 'rgba(255, 255, 255, 0.35)');
+    g.addColorStop(
+      0,
+      theme === 'harbor'
+        ? 'rgba(220, 228, 236, 0.28)'
+        : theme === 'refinery'
+          ? 'rgba(255, 224, 186, 0.26)'
+          : 'rgba(255, 255, 255, 0.35)',
+    );
     g.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.save();
     ctx.translate(cx, cy);
@@ -627,22 +684,76 @@ export function buildThemedSkyTexture(theme: 'harbor' | 'arctic'): THREE.CanvasT
     ctx.restore();
   }
 
-  const sx = theme === 'harbor' ? w * 0.72 : w * 0.32;
-  const sy = theme === 'harbor' ? h * 0.38 : h * 0.3;
-  const sunGrad = ctx.createRadialGradient(sx, sy, 6, sx, sy, 125);
+  const sx = theme === 'harbor' ? w * 0.72 : theme === 'refinery' ? w * 0.18 : w * 0.32;
+  const sy = theme === 'harbor' ? h * 0.38 : theme === 'refinery' ? h * 0.42 : h * 0.3;
+  const sunGrad = ctx.createRadialGradient(sx, sy, 6, sx, sy, 130);
   sunGrad.addColorStop(0, 'rgba(255, 252, 244, 0.96)');
-  sunGrad.addColorStop(0.14, theme === 'harbor' ? 'rgba(255, 218, 172, 0.55)' : 'rgba(220, 240, 255, 0.65)');
+  sunGrad.addColorStop(
+    0.14,
+    theme === 'harbor'
+      ? 'rgba(255, 218, 172, 0.55)'
+      : theme === 'refinery'
+        ? 'rgba(255, 198, 120, 0.72)'
+        : 'rgba(220, 240, 255, 0.65)',
+  );
   sunGrad.addColorStop(0.5, 'rgba(255, 240, 220, 0.14)');
   sunGrad.addColorStop(1, 'rgba(255, 240, 220, 0)');
   ctx.fillStyle = sunGrad;
   ctx.beginPath();
-  ctx.arc(sx, sy, 125, 0, Math.PI * 2);
+  ctx.arc(sx, sy, 130, 0, Math.PI * 2);
   ctx.fill();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+export function buildHelipadTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#474643';
+  ctx.fillRect(0, 0, size, size);
+
+  const rand = createSeededRandom(404);
+  for (let i = 0; i < 2400; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(28,26,24,0.2)' : 'rgba(130,124,116,0.16)';
+    ctx.fillRect(rand() * size, rand() * size, 2, 2);
+  }
+
+  // Hazard border dashes
+  ctx.strokeStyle = '#e5a93c';
+  ctx.lineWidth = 14;
+  ctx.setLineDash([28, 18]);
+  ctx.strokeRect(18, 18, size - 36, size - 36);
+  ctx.setLineDash([]);
+
+  // Outer circle
+  const c = size / 2;
+  ctx.strokeStyle = '#f2ede2';
+  ctx.lineWidth = 18;
+  ctx.beginPath();
+  ctx.arc(c, c, 180, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Inner accent circle
+  ctx.strokeStyle = '#e5a93c';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(c, c, 152, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Bold H marking
+  ctx.fillStyle = '#f2ede2';
+  ctx.fillRect(c - 72, c - 86, 32, 172);
+  ctx.fillRect(c + 40, c - 86, 32, 172);
+  ctx.fillRect(c - 72, c - 16, 144, 32);
+
+  return finalizeColorTex(canvas, maxAniso, 1, 1);
 }
 
 export function createProceduralTextures(maxAniso: number): ProceduralTextureSet {

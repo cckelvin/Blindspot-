@@ -81,6 +81,7 @@ export interface TroopVisual {
     reloading?: boolean,
     reloadProgress?: number,
   ) => void;
+  dispose?: () => void;
 }
 
 interface CodSkeletonRig {
@@ -606,6 +607,7 @@ export function createTroopVisual(
   isSoftwareGl: boolean,
   colorHexOverride?: number,
   weaponId: WeaponId = 'carbine',
+  nameplateText?: string,
 ): TroopVisual {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
@@ -780,21 +782,70 @@ export function createTroopVisual(
   const hpBarGroup = new THREE.Group();
   hpBarGroup.position.set(0, TARGET_HEIGHT + 0.19, 0);
   hpBarGroup.visible = false;
-  const hpBg = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.68, 0.085),
-    new THREE.MeshBasicMaterial({ color: 0x111214, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
-  );
+  const hpBgGeo = new THREE.PlaneGeometry(0.68, 0.085);
+  const hpBgMat = new THREE.MeshBasicMaterial({ color: 0x111214, transparent: true, opacity: 0.78, side: THREE.DoubleSide });
+  const hpBg = new THREE.Mesh(hpBgGeo, hpBgMat);
   hpBarGroup.add(hpBg);
 
   const hpFillGeo = new THREE.PlaneGeometry(0.62, 0.052);
   hpFillGeo.translate(0.31, 0, 0);
-  const hpFillMesh = new THREE.Mesh(
-    hpFillGeo,
-    new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide }),
-  );
+  const hpFillMat = new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide });
+  const hpFillMesh = new THREE.Mesh(hpFillGeo, hpFillMat);
   hpFillMesh.position.set(-0.31, 0, 0.005);
   hpBarGroup.add(hpFillMesh);
   root.add(hpBarGroup);
+
+  // Overhead camera-facing nameplate for real online human players
+  let nameSprite: THREE.Sprite | null = null;
+  let nameTex: THREE.CanvasTexture | null = null;
+  let nameMat: THREE.SpriteMaterial | null = null;
+  const cleanName = nameplateText?.trim();
+  if (cleanName) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const teamCss = `#${new THREE.Color(ringColor).getHexString()}`;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.font = '700 40px "Rajdhani", "Inter", system-ui, sans-serif';
+      const label = cleanName.slice(0, 18);
+      const metrics = ctx.measureText(label);
+      const boxW = Math.min(488, Math.max(170, metrics.width + 58));
+      const boxX = (canvas.width - boxW) * 0.5;
+      const boxY = 16;
+      const boxH = 62;
+      ctx.fillStyle = 'rgba(14, 15, 19, 0.76)';
+      ctx.beginPath();
+      ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+      ctx.fill();
+      ctx.strokeStyle = teamCss;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.fillStyle = teamCss;
+      ctx.fillRect(boxX + 12, boxY + boxH - 6, boxW - 24, 3);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, canvas.width * 0.5, boxY + boxH * 0.47);
+    }
+    nameTex = new THREE.CanvasTexture(canvas);
+    nameTex.colorSpace = THREE.SRGBColorSpace;
+    nameTex.needsUpdate = true;
+    nameMat = new THREE.SpriteMaterial({
+      map: nameTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    nameSprite = new THREE.Sprite(nameMat);
+    nameSprite.renderOrder = 10;
+    nameSprite.position.set(0, TARGET_HEIGHT + 0.56, 0);
+    nameSprite.scale.set(1.62, 0.30, 1);
+    root.add(nameSprite);
+  }
 
   // Fast invisible raycast hitboxes (Headshot + Body)
   const hitboxMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -897,6 +948,7 @@ export function createTroopVisual(
         chevron.visible = false;
         coverIndicator.visible = false;
         hpBarGroup.visible = false;
+        if (nameSprite) nameSprite.visible = false;
         headHitbox.visible = false;
         bodyHitbox.visible = false;
         for (const u of uniformsList) {
@@ -910,6 +962,7 @@ export function createTroopVisual(
       }
 
       chevron.visible = true;
+      if (nameSprite) nameSprite.visible = true;
       coverIndicator.visible = inCover;
       headHitbox.visible = true;
       bodyHitbox.visible = true;
@@ -1107,6 +1160,30 @@ export function createTroopVisual(
       headHitbox.position.y = 1.62 - verticalDrop;
       chevron.position.y = TARGET_HEIGHT + 0.34 - verticalDrop + Math.sin(elapsed * 3 + visual.stridePhase * 0.15) * 0.03;
       coverIndicator.position.y = chevron.position.y;
+      if (nameSprite) {
+        nameSprite.position.y = TARGET_HEIGHT + 0.56 - verticalDrop;
+      }
+    },
+    dispose() {
+      nameTex?.dispose();
+      nameMat?.dispose();
+      flashMat.dispose();
+      shadowGeo.dispose();
+      shadowMat.dispose();
+      ringGeo.dispose();
+      teamRingMat.dispose();
+      chevronGeo.dispose();
+      chevronMat.dispose();
+      coverIndGeo.dispose();
+      coverIndMat.dispose();
+      hpBgGeo.dispose();
+      hpBgMat.dispose();
+      hpFillGeo.dispose();
+      hpFillMat.dispose();
+      hitboxMat.dispose();
+      headHitbox.geometry.dispose();
+      bodyHitbox.geometry.dispose();
+      for (const m of materials) m.dispose();
     },
   };
 

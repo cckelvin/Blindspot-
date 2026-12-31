@@ -523,9 +523,9 @@ export class StrikeSixNetClient {
       if (now - this.lastMoveSendMs < 35) return;
       this.lastMoveSendMs = now;
 
-      const x = clampNum(payload.x, -50, 50, 0);
-      const y = clampNum(payload.y, -1, 8, 0);
-      const z = clampNum(payload.z, -85, 85, 0);
+      const x = clampNum(payload.x, -900, 900, 0);
+      const y = clampNum(payload.y, -2, 16, 0);
+      const z = clampNum(payload.z, -900, 900, 0);
       const yaw = clampNum(payload.yaw, -Math.PI * 4, Math.PI * 4, 0);
       const pitch = clampNum(payload.pitch, -1.5, 1.5, 0);
       const crouching = Boolean(payload.crouching);
@@ -570,12 +570,12 @@ export class StrikeSixNetClient {
         {
           rtcMsg: 'fire',
           weaponId,
-          ox: clampNum(payload.ox, -55, 55, 0),
-          oy: clampNum(payload.oy, 0, 8, 1.5),
-          oz: clampNum(payload.oz, -88, 88, 0),
-          tx: clampNum(payload.tx, -150, 150, 0),
-          ty: clampNum(payload.ty, -10, 40, 1.5),
-          tz: clampNum(payload.tz, -150, 150, 0),
+          ox: clampNum(payload.ox, -900, 900, 0),
+          oy: clampNum(payload.oy, 0, 16, 1.5),
+          oz: clampNum(payload.oz, -900, 900, 0),
+          tx: clampNum(payload.tx, -1100, 1100, 0),
+          ty: clampNum(payload.ty, -10, 80, 1.5),
+          tz: clampNum(payload.tz, -1100, 1100, 0),
         },
         false,
       );
@@ -1261,9 +1261,9 @@ export class StrikeSixNetClient {
       this.emit({
         type: 'player:moved',
         userId: senderUserId,
-        x: clampNum(data.x, -45, 45, 0),
-        y: clampNum(data.y, -1, 8, 0),
-        z: clampNum(data.z, -52, 52, 0),
+        x: clampNum(data.x, -900, 900, 0),
+        y: clampNum(data.y, -2, 16, 0),
+        z: clampNum(data.z, -900, 900, 0),
         yaw: clampNum(data.yaw, -Math.PI * 4, Math.PI * 4, 0),
         pitch: clampNum(data.pitch, -1.5, 1.5, 0),
         crouching: Boolean(data.crouching),
@@ -1282,12 +1282,12 @@ export class StrikeSixNetClient {
         type: 'player:fired',
         userId: senderUserId,
         weaponId,
-        ox: clampNum(data.ox, -48, 48, 0),
-        oy: clampNum(data.oy, 0, 8, 1.5),
-        oz: clampNum(data.oz, -55, 55, 0),
-        tx: clampNum(data.tx, -120, 120, 0),
-        ty: clampNum(data.ty, -10, 40, 1.5),
-        tz: clampNum(data.tz, -120, 120, 0),
+        ox: clampNum(data.ox, -900, 900, 0),
+        oy: clampNum(data.oy, 0, 16, 1.5),
+        oz: clampNum(data.oz, -900, 900, 0),
+        tx: clampNum(data.tx, -1100, 1100, 0),
+        ty: clampNum(data.ty, -10, 80, 1.5),
+        tz: clampNum(data.tz, -1100, 1100, 0),
       });
       return;
     }
@@ -1344,9 +1344,9 @@ export class StrikeSixNetClient {
 
     if (kind === 'respawn') {
       if (senderUserId === this.selfUserId) return;
-      const x = clampNum(data.x, -45, 45, 0);
-      const y = clampNum(data.y, -1, 8, 0);
-      const z = clampNum(data.z, -52, 52, 0);
+      const x = clampNum(data.x, -900, 900, 0);
+      const y = clampNum(data.y, -2, 16, 0);
+      const z = clampNum(data.z, -900, 900, 0);
       const yaw = clampNum(data.yaw, -Math.PI * 4, Math.PI * 4, 0);
       const hp = Math.round(clampNum(data.hp, 1, 100, 100));
       const p = room.players.find((pl) => pl.userId === senderUserId);

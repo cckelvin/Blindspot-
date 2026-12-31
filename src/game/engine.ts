@@ -113,6 +113,12 @@ interface ParticleEffect {
   gravity: number;
 }
 
+interface ActiveGrenade {
+  group: THREE.Group;
+  vel: THREE.Vector3;
+  fuse: number;
+}
+
 const PLAYER_EYE_STAND = 1.66;
 const PLAYER_EYE_CROUCH = 1.12;
 const PLAYER_RADIUS = 0.44;
@@ -200,6 +206,7 @@ function resolveCircleObstacles(
   obstacles: ObstacleBox[],
   halfW: number,
   halfL: number,
+  clampBounds = true,
 ) {
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i];
@@ -229,8 +236,10 @@ function resolveCircleObstacles(
       }
     }
   }
-  pos.x = THREE.MathUtils.clamp(pos.x, -halfW + radius + 0.5, halfW - radius - 0.5);
-  pos.z = THREE.MathUtils.clamp(pos.z, -halfL + radius + 0.5, halfL - radius - 0.5);
+  if (clampBounds) {
+    pos.x = THREE.MathUtils.clamp(pos.x, -halfW + radius + 0.5, halfW - radius - 0.5);
+    pos.z = THREE.MathUtils.clamp(pos.z, -halfL + radius + 0.5, halfL - radius - 0.5);
+  }
 }
 
 export class StrikeSixEngine {
@@ -276,8 +285,12 @@ export class StrikeSixEngine {
   // VFX Pools
   private tracers: TracerEffect[] = [];
   private particles: ParticleEffect[] = [];
+  private activeGrenades: ActiveGrenade[] = [];
   private tracerGeo = new THREE.CylinderGeometry(0.016, 0.016, 1, 5);
   private particleGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+  private grenadeBodyGeo = new THREE.SphereGeometry(0.11, 10, 8);
+  private grenadeCapGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.06, 8);
+  private grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3b4d38, roughness: 0.55, metalness: 0.45 });
 
   // Game State
   private phase: GamePhase = 'title';
@@ -318,6 +331,10 @@ export class StrikeSixEngine {
   private maxHp = 100;
   private armor = 50;
   private maxArmor = 50;
+  private grenades = 2;
+  private maxGrenades = 2;
+  private medkits = 2;
+  private maxMedkits = 2;
   private weaponId: WeaponId = 'carbine';
   private ammo: Record<WeaponId, WeaponAmmoState> = this.createFullAmmo();
   private fireCooldown = 0;
@@ -364,7 +381,7 @@ export class StrikeSixEngine {
     this.scene = new THREE.Scene();
     const width = Math.max(1, mountEl.clientWidth);
     const height = Math.max(1, mountEl.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(75, width / height, 0.08, 1600);
+    this.camera = new THREE.PerspectiveCamera(75, width / height, 0.08, 3600);
     this.scene.add(this.camera);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -442,13 +459,22 @@ export class StrikeSixEngine {
     this.emitHud(true);
   }
 
+  private clearActiveGrenades() {
+    for (const g of this.activeGrenades) {
+      this.scene.remove(g.group);
+    }
+    this.activeGrenades = [];
+  }
+
   private clearSquadEntities() {
     for (const npc of this.npcs) {
       this.scene.remove(npc.visual.root);
+      npc.visual.dispose?.();
     }
     this.npcs = [];
     this.npcHitboxes = [];
     this.npcById.clear();
+    this.clearActiveGrenades();
   }
 
   private async ensureArenaLoaded(): Promise<ArenaData | null> {
@@ -715,6 +741,8 @@ export class StrikeSixEngine {
     this.playerAlive = true;
     this.hp = this.maxHp;
     this.armor = this.maxArmor;
+    this.grenades = this.maxGrenades;
+    this.medkits = this.maxMedkits;
     this.ammo = this.createFullAmmo();
     this.reloading = false;
     this.reloadTimer = 0;
@@ -926,6 +954,7 @@ export class StrikeSixEngine {
     this.onlineBravoName = 'Bravo';
     for (const rp of this.remotePlayers.values()) {
       this.scene.remove(rp.visual.root);
+      rp.visual.dispose?.();
     }
     this.remotePlayers.clear();
     this.remoteHitboxes = [];
@@ -957,6 +986,7 @@ export class StrikeSixEngine {
       this.isSoftwareGl,
       undefined,
       p.weaponId,
+      p.username,
     );
     visual.root.position.set(p.x, p.y, p.z);
     // Remote camera yaw=0 looks -Z whereas cod_troop faces +Z; offset by PI so soldier always faces front
@@ -992,6 +1022,7 @@ export class StrikeSixEngine {
     const rp = this.remotePlayers.get(userId);
     if (!rp) return;
     this.scene.remove(rp.visual.root);
+    rp.visual.dispose?.();
     this.remoteHitboxes = this.remoteHitboxes.filter((hb) => hb.userData.remoteUserId !== userId);
     this.remotePlayers.delete(userId);
   }
@@ -1342,6 +1373,39 @@ export class StrikeSixEngine {
     this.startReload();
   }
 
+  public triggerThrowGrenade() {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || !this.playerAlive || this.grenades <= 0) return;
+    this.grenades -= 1;
+    this.audio.playGrenadeThrow();
+
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(this.grenadeBodyGeo, this.grenadeMat);
+    const cap = new THREE.Mesh(this.grenadeCapGeo, this.grenadeMat);
+    cap.position.y = 0.11;
+    group.add(body, cap);
+
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const spawnPos = this.camera.position.clone().addScaledVector(dir, 0.75);
+    spawnPos.y = Math.max(0.4, spawnPos.y - 0.12);
+    group.position.copy(spawnPos);
+    this.scene.add(group);
+
+    const vel = dir.multiplyScalar(17.5);
+    vel.y += 4.2;
+    this.activeGrenades.push({ group, vel, fuse: 1.55 });
+    this.emitHud(true);
+  }
+
+  public triggerUseMedkit() {
+    this.audio.unlock();
+    if (this.phase !== 'playing' || !this.playerAlive || this.medkits <= 0 || this.hp >= this.maxHp) return;
+    this.medkits -= 1;
+    this.hp = Math.min(this.maxHp, this.hp + 50);
+    this.audio.playHeal();
+    this.emitHud(true);
+  }
+
   public toggleInvertY() {
     this.invertY = !this.invertY;
     this.emitHud(true);
@@ -1401,6 +1465,8 @@ export class StrikeSixEngine {
     else if (e.code === 'Digit2') this.selectWeapon('shotgun');
     else if (e.code === 'Digit3') this.selectWeapon('marksman');
     else if (e.code === 'KeyR') this.startReload();
+    else if (e.code === 'KeyG') this.triggerThrowGrenade();
+    else if (e.code === 'KeyH') this.triggerUseMedkit();
     else if (e.code === 'KeyZ') this.setSquadOrder('advance');
     else if (e.code === 'KeyX') this.setSquadOrder('hold');
     else if (e.code === 'KeyC') this.setSquadOrder('regroup');
@@ -2693,7 +2759,14 @@ export class StrikeSixEngine {
     }
 
     if (!this.arena) return;
-    resolveCircleObstacles(this.playerPos, PLAYER_RADIUS, this.arena.obstacles, this.arena.halfW, this.arena.halfL);
+    resolveCircleObstacles(
+      this.playerPos,
+      PLAYER_RADIUS,
+      this.arena.obstacles,
+      this.arena.halfW,
+      this.arena.halfL,
+      !this.arena.unbounded,
+    );
 
     // Smooth recoil decay
     this.recoilKickPitch = THREE.MathUtils.damp(this.recoilKickPitch, 0, 12, dt);
@@ -2728,6 +2801,113 @@ export class StrikeSixEngine {
     this.weaponRig.update(dt, this.elapsed, moveRatio, this.ads, sprinting, this.reloading, reloadProgress);
   }
 
+  private detonateGrenade(pos: THREE.Vector3) {
+    const distToPlayer = pos.distanceTo(this.playerPos);
+    this.audio.playExplosion(distToPlayer);
+    this.spawnBurst(pos, 0xf97316, 18, 9.5);
+    this.spawnBurst(pos, 0xfacc15, 14, 7.2);
+    this.spawnBurst(pos, 0x374151, 16, 4.8);
+
+    const blastRadius = 8.5;
+    let anyHit = false;
+    let anyKill = false;
+    const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+
+    for (const npc of this.npcs) {
+      if (!npc.alive) continue;
+      const isEnemy = this.onlineRoomCode ? npc.team !== myTeam : npc.squadId !== 0;
+      if (!isEnemy) continue;
+      const d = pos.distanceTo(npc.pos);
+      if (d <= blastRadius) {
+        const dmg = Math.round(125 * (1 - d / blastRadius));
+        if (dmg > 4) {
+          anyHit = true;
+          const killed = this.damageNpc(npc, dmg, 'You', myTeam, 'Frag', false, true);
+          if (killed) anyKill = true;
+        }
+      }
+    }
+
+    if (this.netClient && this.onlineRoomCode) {
+      for (const rp of this.remotePlayers.values()) {
+        if (!rp.alive || rp.team === myTeam) continue;
+        const d = pos.distanceTo(rp.pos);
+        if (d <= blastRadius) {
+          const dmg = Math.round(Math.min(115, 120 * (1 - d / blastRadius)));
+          if (dmg > 4) {
+            anyHit = true;
+            this.stats.damageDealt += dmg;
+            this.netClient.send({
+              type: 'player:hit',
+              targetUserId: rp.userId,
+              weaponId: this.weaponId,
+              damage: dmg,
+              headshot: false,
+            });
+            if (rp.hp - dmg <= 0) {
+              anyKill = true;
+              this.stats.eliminations += 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (distToPlayer < 4.5 && this.playerAlive) {
+      const selfDmg = Math.round(45 * (1 - distToPlayer / 4.5));
+      if (selfDmg > 3) {
+        this.damagePlayer(selfDmg, pos, 'Frag Self', myTeam === 'alpha' ? 0 : 1, '#f97316');
+      }
+    }
+
+    if (anyHit) {
+      this.hitmarkerSeq += 1;
+      this.hitmarkerHeadshot = false;
+      this.hitmarkerKill = anyKill;
+      this.audio.playHitMarker(false, anyKill);
+    }
+    this.emitHud(true);
+  }
+
+  private updateGrenades(dt: number) {
+    if (this.activeGrenades.length === 0) return;
+    const obs = this.arena?.obstacles ?? [];
+    for (let i = this.activeGrenades.length - 1; i >= 0; i--) {
+      const g = this.activeGrenades[i];
+      g.fuse -= dt;
+      g.vel.y -= 17.5 * dt;
+      g.group.position.addScaledVector(g.vel, dt);
+      g.group.rotation.x += dt * 7;
+      g.group.rotation.z += dt * 5;
+
+      if (g.group.position.y < 0.11) {
+        g.group.position.y = 0.11;
+        g.vel.y = Math.abs(g.vel.y) * 0.35;
+        g.vel.x *= 0.65;
+        g.vel.z *= 0.65;
+      }
+
+      for (let j = 0; j < obs.length; j++) {
+        const o = obs[j];
+        if (o.maxY < 0.35) continue;
+        const p = g.group.position;
+        if (p.y < o.maxY && p.x > o.minX - 0.12 && p.x < o.maxX + 0.12 && p.z > o.minZ - 0.12 && p.z < o.maxZ + 0.12) {
+          g.vel.x *= -0.45;
+          g.vel.z *= -0.45;
+          p.addScaledVector(g.vel, dt * 1.5);
+          break;
+        }
+      }
+
+      if (g.fuse <= 0) {
+        const blastPos = g.group.position.clone();
+        this.scene.remove(g.group);
+        this.activeGrenades.splice(i, 1);
+        this.detonateGrenade(blastPos);
+      }
+    }
+  }
+
   private updateEffects(dt: number) {
     for (let i = 0; i < this.tracers.length; i++) {
       const t = this.tracers[i];
@@ -2758,7 +2938,7 @@ export class StrikeSixEngine {
     }
   }
 
-  // === Tactical Radar Canvas Renderer ===
+  // === Circular Tactical Radar Canvas Renderer ===
   private renderRadar() {
     const canvas = this.radarCanvas;
     const arena = this.arena;
@@ -2768,34 +2948,63 @@ export class StrikeSixEngine {
 
     const w = canvas.width;
     const h = canvas.height;
+    const cxCenter = w * 0.5;
+    const cyCenter = h * 0.5;
+    const radarR = Math.min(w, h) * 0.5;
     ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(18, 17, 15, 0.82)';
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cxCenter, cyCenter, radarR - 1, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(16, 16, 15, 0.86)';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle tactical grid
-    ctx.strokeStyle = 'rgba(245, 240, 228, 0.08)';
+    // Concentric tactical range rings + crosshairs
+    ctx.strokeStyle = 'rgba(245, 240, 228, 0.12)';
     ctx.lineWidth = 1;
-    for (let i = 1; i < 4; i++) {
+    for (const frac of [0.34, 0.68]) {
       ctx.beginPath();
-      ctx.moveTo((w / 4) * i, 0);
-      ctx.lineTo((w / 4) * i, h);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, (h / 4) * i);
-      ctx.lineTo(w, (h / 4) * i);
+      ctx.arc(cxCenter, cyCenter, radarR * frac, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.beginPath();
+    ctx.moveTo(cxCenter, 0);
+    ctx.lineTo(cxCenter, h);
+    ctx.moveTo(0, cyCenter);
+    ctx.lineTo(w, cyCenter);
+    ctx.stroke();
 
-    const sx = (x: number) => ((x + arena.halfW) / (arena.halfW * 2)) * w;
-    const sz = (z: number) => ((z + arena.halfL) / (arena.halfL * 2)) * h;
+    // Unbounded Chill City centers radar on the player (105m range); bounded maps frame full arena
+    const localRange = 105;
+    const sx = (x: number) =>
+      arena.unbounded
+        ? cxCenter + ((x - this.playerPos.x) / (localRange * 2)) * w
+        : ((x + arena.halfW) / (arena.halfW * 2)) * w;
+    const sz = (z: number) =>
+      arena.unbounded
+        ? cyCenter + ((z - this.playerPos.z) / (localRange * 2)) * h
+        : ((z + arena.halfL) / (arena.halfL * 2)) * h;
+
+    // Clamp off-edge blip inside circular bezel so remote targets stay visible on perimeter
+    const clampBlip = (bx: number, bz: number): [number, number, boolean] => {
+      const dx = bx - cxCenter;
+      const dy = bz - cyCenter;
+      const dist = Math.hypot(dx, dy);
+      const maxR = radarR - 6;
+      if (dist <= maxR) return [bx, bz, false];
+      const s = maxR / Math.max(1, dist);
+      return [cxCenter + dx * s, cyCenter + dy * s, true];
+    };
 
     // Zone Control ring on radar
     if (this.mode === 'domination') {
       const cz = arena.captureZone;
       const cx = sx(cz.x);
       const czz = sz(cz.z);
-      const rad = (cz.radius / (arena.halfW * 2)) * w;
+      const span = arena.unbounded ? localRange * 2 : arena.halfW * 2;
+      const rad = (cz.radius / span) * w;
       const fill =
         this.captureOwner === 'alpha'
           ? 'rgba(56, 189, 248, 0.24)'
@@ -2821,27 +3030,21 @@ export class StrikeSixEngine {
     ctx.fillStyle = 'rgba(186, 172, 148, 0.34)';
     for (const o of arena.obstacles) {
       if (o.id.startsWith('bound_')) continue;
-      ctx.fillRect(sx(o.minX), sz(o.minZ), sx(o.maxX) - sx(o.minX), sz(o.maxZ) - sz(o.minZ));
+      const x1 = sx(o.minX);
+      const z1 = sz(o.minZ);
+      const x2 = sx(o.maxX);
+      const z2 = sz(o.maxZ);
+      if (x2 < -10 || x1 > w + 10 || z2 < -10 || z1 > h + 10) continue;
+      ctx.fillRect(x1, z1, x2 - x1, z2 - z1);
     }
 
-    // Alpha squad formation anchor crosshair
-    const ax = sx(this.squadAnchors.alpha.x);
-    const az = sz(this.squadAnchors.alpha.z);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(ax - 4, az);
-    ctx.lineTo(ax + 4, az);
-    ctx.moveTo(ax, az - 4);
-    ctx.lineTo(ax, az + 4);
-    ctx.stroke();
-
-    // Squad Markers (each squad uses its own faction color; gold outline = holding physical cover)
+    // Squad Markers (AI + Remote Human Players)
+    const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
     for (const npc of this.npcs) {
       if (!npc.alive) continue;
-      const nx = sx(npc.pos.x);
-      const nz = sz(npc.pos.z);
-      if (npc.squadId === 0) {
+      const [nx, nz] = clampBlip(sx(npc.pos.x), sz(npc.pos.z));
+      const isAlly = this.onlineRoomCode ? npc.team === myTeam : npc.squadId === 0;
+      if (isAlly) {
         ctx.fillStyle = npc.squadColorCss;
         ctx.beginPath();
         ctx.arc(nx, nz, 3.2, 0, Math.PI * 2);
@@ -2872,6 +3075,25 @@ export class StrikeSixEngine {
       }
     }
 
+    for (const rp of this.remotePlayers.values()) {
+      if (!rp.alive) continue;
+      const [rx, rz] = clampBlip(sx(rp.pos.x), sz(rp.pos.z));
+      if (rp.team === myTeam) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(rx, rz, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(rx, rz - 4);
+        ctx.lineTo(rx + 3.5, rz + 3);
+        ctx.lineTo(rx - 3.5, rz + 3);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     // Player cone & chevron
     if (this.playerAlive) {
       const px = sx(this.playerPos.x);
@@ -2889,6 +3111,8 @@ export class StrikeSixEngine {
       ctx.arc(px, pz, 3.8, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    ctx.restore();
   }
 
   private emitHud(force = false) {
@@ -2937,6 +3161,10 @@ export class StrikeSixEngine {
       maxHp: this.maxHp,
       armor: Math.ceil(this.armor),
       maxArmor: this.maxArmor,
+      grenades: this.grenades,
+      maxGrenades: this.maxGrenades,
+      medkits: this.medkits,
+      maxMedkits: this.maxMedkits,
       weaponId: this.weaponId,
       ammo: {
         carbine: { ...this.ammo.carbine },
@@ -3149,6 +3377,7 @@ export class StrikeSixEngine {
           });
         }
       }
+      this.updateGrenades(dt);
       this.updateEffects(dt);
       this.renderRadar();
       this.renderer.render(this.scene, this.camera);
@@ -3180,6 +3409,7 @@ export class StrikeSixEngine {
     this.resizeObserver?.disconnect();
 
     this.detachOnlineSession();
+    this.clearActiveGrenades();
     this.audio.dispose();
     this.weaponRig.dispose();
     this.arena?.dispose();
@@ -3187,6 +3417,9 @@ export class StrikeSixEngine {
     this.textures.dispose();
     this.tracerGeo.dispose();
     this.particleGeo.dispose();
+    this.grenadeBodyGeo.dispose();
+    this.grenadeCapGeo.dispose();
+    this.grenadeMat.dispose();
     this.tracers.forEach((t) => t.mat.dispose());
     this.particles.forEach((p) => p.mat.dispose());
     this.renderer.dispose();

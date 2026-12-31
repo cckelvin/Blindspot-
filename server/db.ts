@@ -124,7 +124,7 @@ const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS matches (
     match_id         TEXT PRIMARY KEY,
     room_code        TEXT NOT NULL,
-    map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+    map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
     mode             TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
     winner_team      TEXT NOT NULL CHECK (winner_team IN ('alpha', 'bravo')),
     alpha_score      INTEGER NOT NULL DEFAULT 0,
@@ -153,7 +153,7 @@ const SCHEMA_STATEMENTS = [
     room_code      TEXT PRIMARY KEY,
     host_user_id   TEXT NOT NULL,
     host_name      TEXT NOT NULL,
-    map_id         TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+    map_id         TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
     mode           TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
     alpha_name     TEXT NOT NULL DEFAULT 'Alpha',
     bravo_name     TEXT NOT NULL DEFAULT 'Bravo',
@@ -228,6 +228,81 @@ const MIGRATION_STATEMENTS = [
   `ALTER TABLE online_rooms ADD COLUMN team_size INTEGER NOT NULL DEFAULT 4`,
 ];
 
+async function migrateMapCheckConstraints(client: Client): Promise<void> {
+  const res = await client.execute(
+    `SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN ('matches', 'online_rooms')`,
+  );
+  const needsMatches = res.rows.some(
+    (r) => String(r.name) === 'matches' && !String(r.sql ?? '').includes("'refinery'"),
+  );
+  const needsOnlineRooms = res.rows.some(
+    (r) => String(r.name) === 'online_rooms' && !String(r.sql ?? '').includes("'refinery'"),
+  );
+  if (!needsMatches && !needsOnlineRooms) return;
+
+  await client.execute('PRAGMA foreign_keys = OFF');
+  try {
+    if (needsMatches) {
+      await client.execute(`CREATE TABLE IF NOT EXISTS matches_mig (
+        match_id         TEXT PRIMARY KEY,
+        room_code        TEXT NOT NULL,
+        map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
+        mode             TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
+        winner_team      TEXT NOT NULL CHECK (winner_team IN ('alpha', 'bravo')),
+        alpha_score      INTEGER NOT NULL DEFAULT 0,
+        bravo_score      INTEGER NOT NULL DEFAULT 0,
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        created_at       INTEGER NOT NULL
+      )`);
+      await client.execute(`INSERT INTO matches_mig (
+        match_id, room_code, map_id, mode, winner_team, alpha_score, bravo_score, duration_seconds, created_at
+      ) SELECT
+        match_id, room_code, map_id, mode, winner_team, alpha_score, bravo_score, duration_seconds, created_at
+      FROM matches`);
+      await client.execute(`DROP TABLE matches`);
+      await client.execute(`ALTER TABLE matches_mig RENAME TO matches`);
+      await client.execute(`CREATE INDEX IF NOT EXISTS idx_matches_created_at ON matches (created_at DESC)`);
+    }
+    if (needsOnlineRooms) {
+      await client.execute(`CREATE TABLE IF NOT EXISTS online_rooms_mig (
+        room_code      TEXT PRIMARY KEY,
+        host_user_id   TEXT NOT NULL,
+        host_name      TEXT NOT NULL,
+        map_id         TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
+        mode           TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
+        alpha_name     TEXT NOT NULL DEFAULT 'Alpha',
+        bravo_name     TEXT NOT NULL DEFAULT 'Bravo',
+        status         TEXT NOT NULL DEFAULT 'lobby' CHECK (status IN ('lobby', 'playing', 'ended')),
+        alpha_score    INTEGER NOT NULL DEFAULT 0,
+        bravo_score    INTEGER NOT NULL DEFAULT 0,
+        started_at     INTEGER NOT NULL DEFAULT 0,
+        match_recorded INTEGER NOT NULL DEFAULT 0,
+        player_count   INTEGER NOT NULL DEFAULT 1,
+        alpha_count    INTEGER NOT NULL DEFAULT 1,
+        bravo_count    INTEGER NOT NULL DEFAULT 0,
+        team_size      INTEGER NOT NULL DEFAULT 4,
+        max_players    INTEGER NOT NULL DEFAULT 12,
+        updated_at     INTEGER NOT NULL,
+        created_at     INTEGER NOT NULL
+      )`);
+      await client.execute(`INSERT INTO online_rooms_mig (
+        room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
+        status, alpha_score, bravo_score, started_at, match_recorded,
+        player_count, alpha_count, bravo_count, team_size, max_players, updated_at, created_at
+      ) SELECT
+        room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
+        status, alpha_score, bravo_score, started_at, match_recorded,
+        player_count, alpha_count, bravo_count, team_size, max_players, updated_at, created_at
+      FROM online_rooms`);
+      await client.execute(`DROP TABLE online_rooms`);
+      await client.execute(`ALTER TABLE online_rooms_mig RENAME TO online_rooms`);
+      await client.execute(`CREATE INDEX IF NOT EXISTS idx_online_rooms_updated ON online_rooms (updated_at DESC)`);
+    }
+  } finally {
+    await client.execute('PRAGMA foreign_keys = ON');
+  }
+}
+
 export async function ensureDatabaseSchema(): Promise<boolean> {
   const client = getTursoClient();
   if (!client) return false;
@@ -245,6 +320,7 @@ export async function ensureDatabaseSchema(): Promise<boolean> {
             // column already exists on migrated database
           }
         }
+        await migrateMapCheckConstraints(client);
         return true;
       } catch (err) {
         console.error('[turso] schema init failed:', err instanceof Error ? err.message : 'unknown');
@@ -295,7 +371,7 @@ export interface MatchParticipantResult {
 
 export async function recordMatchResult(params: {
   roomCode: string;
-  mapId: 'outpost' | 'harbor' | 'arctic' | 'highway';
+  mapId: 'outpost' | 'harbor' | 'arctic' | 'highway' | 'refinery';
   mode: 'elimination' | 'tdm' | 'domination';
   winnerTeam: 'alpha' | 'bravo';
   alphaScore: number;
@@ -374,7 +450,7 @@ export interface DbOnlineRoom {
   code: string;
   hostUserId: string;
   hostUsername: string;
-  mapId: 'highway' | 'harbor' | 'arctic';
+  mapId: 'highway' | 'refinery' | 'harbor' | 'arctic';
   mode: 'elimination' | 'tdm' | 'domination';
   alphaName: string;
   bravoName: string;
@@ -468,7 +544,9 @@ export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
         code: String(row.room_code),
         hostUserId: String(row.host_user_id),
         hostUsername: String(row.host_name),
-        mapId: (String(row.map_id) === 'harbor' || String(row.map_id) === 'arctic'
+        mapId: (String(row.map_id) === 'harbor' ||
+          String(row.map_id) === 'arctic' ||
+          String(row.map_id) === 'refinery'
           ? String(row.map_id)
           : 'highway') as DbOnlineRoom['mapId'],
         mode: String(row.mode) as DbOnlineRoom['mode'],

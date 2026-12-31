@@ -9,7 +9,7 @@ import {
   type MatchParticipantResult,
 } from './db.ts';
 
-export type RtcMapId = 'highway' | 'harbor' | 'arctic';
+export type RtcMapId = 'highway' | 'refinery' | 'harbor' | 'arctic';
 export type RtcMode = 'elimination' | 'tdm' | 'domination';
 export type RtcTeam = 'alpha' | 'bravo';
 export type RtcWeaponId = 'carbine' | 'shotgun' | 'marksman';
@@ -61,7 +61,7 @@ export interface RtcSignalRow {
   createdAt: number;
 }
 
-const VALID_MAPS = new Set<RtcMapId>(['highway', 'harbor', 'arctic']);
+const VALID_MAPS = new Set<RtcMapId>(['highway', 'refinery', 'harbor', 'arctic']);
 const VALID_MODES = new Set<RtcMode>(['elimination', 'tdm', 'domination']);
 const VALID_WEAPONS = new Set<RtcWeaponId>(['carbine', 'shotgun', 'marksman']);
 const VALID_SIGNAL_KINDS = new Set<RtcSignalKind>(['offer', 'answer', 'ice', 'relay']);
@@ -702,9 +702,9 @@ export async function syncPlayerAndPollRoom(
   const cur = memberRes.rows[0] as unknown as Record<string, unknown>;
   const s = params.selfState;
   if (s && typeof s === 'object') {
-    const x = finiteClamp(s.x, -45, 45, Number(cur.x ?? 0));
-    const y = finiteClamp(s.y, -1, 8, Number(cur.y ?? 0));
-    const z = finiteClamp(s.z, -52, 52, Number(cur.z ?? 0));
+    const x = finiteClamp(s.x, -900, 900, Number(cur.x ?? 0));
+    const y = finiteClamp(s.y, -2, 16, Number(cur.y ?? 0));
+    const z = finiteClamp(s.z, -900, 900, Number(cur.z ?? 0));
     const yaw = finiteClamp(s.yaw, -Math.PI * 4, Math.PI * 4, Number(cur.yaw ?? 0));
     const pitch = finiteClamp(s.pitch, -1.5, 1.5, Number(cur.pitch ?? 0));
     const crouching = s.crouching ? 1 : 0;

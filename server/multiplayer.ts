@@ -9,12 +9,12 @@ import {
   type MatchParticipantResult,
 } from './db.ts';
 
-export type MapId = 'highway' | 'harbor' | 'arctic';
+export type MapId = 'highway' | 'refinery' | 'harbor' | 'arctic';
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 export type Team = 'alpha' | 'bravo';
 export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
-const VALID_MAPS = new Set<MapId>(['highway', 'harbor', 'arctic']);
+const VALID_MAPS = new Set<MapId>(['highway', 'refinery', 'harbor', 'arctic']);
 const VALID_MODES = new Set<GameMode>(['elimination', 'tdm', 'domination']);
 const VALID_WEAPONS = new Set<WeaponId>(['carbine', 'shotgun', 'marksman']);
 const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;
@@ -636,9 +636,9 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
         const now = Date.now();
         if (now - self.lastMoveAt < 30) return; // cap at ~33Hz per player
         self.lastMoveAt = now;
-        self.x = finiteClamp(msg.x, -45, 45, self.x);
-        self.y = finiteClamp(msg.y, -1, 8, self.y);
-        self.z = finiteClamp(msg.z, -52, 52, self.z);
+        self.x = finiteClamp(msg.x, -900, 900, self.x);
+        self.y = finiteClamp(msg.y, -2, 16, self.y);
+        self.z = finiteClamp(msg.z, -900, 900, self.z);
         self.yaw = finiteClamp(msg.yaw, -Math.PI * 4, Math.PI * 4, self.yaw);
         self.pitch = finiteClamp(msg.pitch, -1.5, 1.5, self.pitch);
         self.crouching = Boolean(msg.crouching);
@@ -673,12 +673,12 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
             type: 'player:fired',
             userId: self.userId,
             weaponId,
-            ox: finiteClamp(msg.ox, -48, 48, self.x),
-            oy: finiteClamp(msg.oy, 0, 8, self.y + 1.5),
-            oz: finiteClamp(msg.oz, -55, 55, self.z),
-            tx: finiteClamp(msg.tx, -120, 120, self.x),
-            ty: finiteClamp(msg.ty, -10, 40, self.y + 1.5),
-            tz: finiteClamp(msg.tz, -120, 120, self.z),
+            ox: finiteClamp(msg.ox, -900, 900, self.x),
+            oy: finiteClamp(msg.oy, 0, 16, self.y + 1.5),
+            oz: finiteClamp(msg.oz, -900, 900, self.z),
+            tx: finiteClamp(msg.tx, -1100, 1100, self.x),
+            ty: finiteClamp(msg.ty, -10, 80, self.y + 1.5),
+            tz: finiteClamp(msg.tz, -1100, 1100, self.z),
           },
           self.userId,
         );

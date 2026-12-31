@@ -38,10 +38,106 @@ import {
 const ORDER_SEQUENCE: SquadOrder[] = ['advance', 'hold', 'regroup'];
 const TEAM_SIZE_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
 
+function buildRefineryBackdropDataUrl(): string {
+  if (typeof document === 'undefined') return '';
+  const c = document.createElement('canvas');
+  c.width = 1280;
+  c.height = 720;
+  const ctx = c.getContext('2d');
+  if (!ctx) return '';
+
+  const sky = ctx.createLinearGradient(0, 0, 0, 470);
+  sky.addColorStop(0, '#303b4f');
+  sky.addColorStop(0.45, '#8e5a44');
+  sky.addColorStop(0.85, '#df8f4d');
+  sky.addColorStop(1, '#f4ba6d');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, 1280, 720);
+
+  // Setting desert sun glow
+  const sun = ctx.createRadialGradient(880, 320, 16, 880, 320, 260);
+  sun.addColorStop(0, 'rgba(255, 240, 200, 0.92)');
+  sun.addColorStop(0.35, 'rgba(247, 178, 86, 0.45)');
+  sun.addColorStop(1, 'rgba(247, 178, 86, 0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(580, 60, 600, 520);
+
+  // Distant canyon mesas
+  ctx.fillStyle = '#5f3728';
+  ctx.beginPath();
+  ctx.moveTo(0, 470);
+  ctx.lineTo(0, 355);
+  ctx.lineTo(130, 348);
+  ctx.lineTo(190, 395);
+  ctx.lineTo(340, 385);
+  ctx.lineTo(430, 315);
+  ctx.lineTo(590, 312);
+  ctx.lineTo(660, 400);
+  ctx.lineTo(960, 390);
+  ctx.lineTo(1060, 320);
+  ctx.lineTo(1230, 326);
+  ctx.lineTo(1280, 380);
+  ctx.lineTo(1280, 470);
+  ctx.closePath();
+  ctx.fill();
+
+  // Sun-baked refinery tarmac
+  const ground = ctx.createLinearGradient(0, 455, 0, 720);
+  ground.addColorStop(0, '#6d4430');
+  ground.addColorStop(1, '#261e1a');
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, 455, 1280, 265);
+
+  // Industrial distillation towers & flare stacks
+  ctx.fillStyle = '#252930';
+  const towers = [
+    [220, 170, 54, 295],
+    [295, 220, 42, 245],
+    [480, 195, 62, 270],
+    [760, 250, 74, 215],
+  ];
+  for (const [tx, ty, tw, th] of towers) {
+    ctx.fillRect(tx, ty, tw, th);
+    ctx.fillStyle = '#e5a93c';
+    ctx.fillRect(tx + 4, ty + 28, tw - 8, 4);
+    ctx.fillRect(tx + 4, ty + 88, tw - 8, 4);
+    ctx.fillStyle = '#252930';
+  }
+
+  // Spherical storage tanks
+  ctx.fillStyle = '#3c4047';
+  for (const sx of [640, 715, 980, 1085]) {
+    ctx.beginPath();
+    ctx.arc(sx, 415, 42, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Overhead pipe gantry silhouette
+  ctx.fillStyle = '#1b1d21';
+  ctx.fillRect(140, 310, 980, 16);
+  ctx.fillRect(160, 332, 940, 10);
+
+  // Flare flame tip
+  const flare = ctx.createRadialGradient(247, 152, 4, 247, 152, 42);
+  flare.addColorStop(0, 'rgba(255, 238, 160, 0.95)');
+  flare.addColorStop(0.5, 'rgba(249, 115, 22, 0.6)');
+  flare.addColorStop(1, 'rgba(249, 115, 22, 0)');
+  ctx.fillStyle = flare;
+  ctx.fillRect(195, 100, 104, 104);
+
+  return c.toDataURL('image/jpeg', 0.9);
+}
+
+const REFINERY_BACKDROP_DATA_URL = buildRefineryBackdropDataUrl();
+
 const MAP_STOCK_BACKDROPS: Record<MapId, { src: string; alt: string }> = {
   highway: {
     src: '/src/assets/images/map_highway_stock_1798736261902.jpg',
-    alt: 'NY Highway I-95 urban expressway stock backdrop',
+    alt: 'Chill City urban expressway stock backdrop',
+  },
+  refinery: {
+    src: REFINERY_BACKDROP_DATA_URL,
+    alt: 'Mesa Refinery desert industrial compound stock backdrop',
   },
   harbor: {
     src: '/src/assets/images/map_harbor_stock_1798736265918.jpg',
@@ -268,7 +364,7 @@ export default function App() {
                   {activeMap.label}
                 </div>
                 <div className="h-1 w-full bg-white/12 overflow-hidden rounded-xs">
-                  <div className="h-full w-2/3 bg-[#e5a93c] animate-pulse" />
+                  <div className="h-full w-3/4 bg-[#e5a93c]" />
                 </div>
               </div>
             </div>
@@ -553,7 +649,7 @@ export default function App() {
 
             <div className="hidden md:block text-xs text-[#e6dfd1]/75 font-mono leading-relaxed">
               <div>WASD Move · Shift Sprint · Ctrl Crouch · Space Jump</div>
-              <div>Mouse Aim &amp; Shoot · Right-Click Aim · R Reload</div>
+              <div>Mouse Aim &amp; Shoot · Right-Click Aim · R Reload · G Frag · H Heal</div>
               <div>1 / 2 / 3 Weapons · Z / X / C Squad Orders · Esc Pause</div>
             </div>
           </div>
@@ -570,6 +666,10 @@ export default function App() {
               adsActive={hud.ads}
               crouching={hud.crouching}
               invertY={hud.invertY}
+              grenades={hud.grenades}
+              medkits={hud.medkits}
+              hp={hud.hp}
+              maxHp={hud.maxHp}
             />
           )}
 
@@ -784,12 +884,12 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="rounded overflow-hidden border border-white/20 bg-[#12110e]/85">
+              <div className="rounded-full overflow-hidden border-2 border-white/25 bg-[#12110e]/85">
                 <canvas
                   ref={radarRef}
-                  width={132}
-                  height={156}
-                  className="block w-[58px] h-[68px] sm:w-[88px] sm:h-[104px] md:w-[124px] md:h-[146px]"
+                  width={136}
+                  height={136}
+                  className="block w-[66px] h-[66px] sm:w-[96px] sm:h-[96px] md:w-[132px] md:h-[132px]"
                 />
               </div>
             </div>
@@ -1004,6 +1104,24 @@ export default function App() {
                     className="h-full bg-[#38bdf8] transition-transform duration-100 origin-left"
                     style={{ transform: `scaleX(${Math.max(0, hud.armor / hud.maxArmor)})` }}
                   />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1 text-[11px] font-mono">
+                  <button
+                    type="button"
+                    disabled={hud.grenades <= 0}
+                    onClick={() => engineRef.current?.triggerThrowGrenade()}
+                    className="pointer-events-auto px-2 py-0.5 rounded bg-white/10 text-[#fde68a] hover:bg-white/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    G Frag ({hud.grenades})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={hud.medkits <= 0 || hud.hp >= hud.maxHp}
+                    onClick={() => engineRef.current?.triggerUseMedkit()}
+                    className="pointer-events-auto px-2 py-0.5 rounded bg-white/10 text-[#6ee7b7] hover:bg-white/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    H Heal ({hud.medkits})
+                  </button>
                 </div>
               </div>
 

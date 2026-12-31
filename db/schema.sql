@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_users_username
 CREATE TABLE IF NOT EXISTS matches (
   match_id         TEXT PRIMARY KEY,
   room_code        TEXT NOT NULL,
-  map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+  map_id           TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
   mode             TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
   winner_team      TEXT NOT NULL CHECK (winner_team IN ('alpha', 'bravo')),
   alpha_score      INTEGER NOT NULL DEFAULT 0,
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS online_rooms (
   room_code      TEXT PRIMARY KEY,
   host_user_id   TEXT NOT NULL,
   host_name      TEXT NOT NULL,
-  map_id         TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway')),
+  map_id         TEXT NOT NULL CHECK (map_id IN ('outpost', 'harbor', 'arctic', 'highway', 'refinery')),
   mode           TEXT NOT NULL CHECK (mode IN ('elimination', 'tdm', 'domination')),
   alpha_name     TEXT NOT NULL DEFAULT 'Alpha',
   bravo_name     TEXT NOT NULL DEFAULT 'Bravo',

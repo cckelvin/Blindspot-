@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Crosshair } from 'lucide-react';
+import { Bomb, Crosshair, Plus, RotateCw } from 'lucide-react';
 import type { StrikeSixEngine } from '../game/engine';
 
 interface MobileControlsProps {
@@ -7,15 +7,23 @@ interface MobileControlsProps {
   adsActive: boolean;
   crouching: boolean;
   invertY: boolean;
+  grenades: number;
+  medkits: number;
+  hp: number;
+  maxHp: number;
 }
 
-const PAD_RADIUS = 30;
+const PAD_RADIUS = 38;
 
 export function MobileControls({
   engine,
   adsActive,
   crouching,
   invertY,
+  grenades,
+  medkits,
+  hp,
+  maxHp,
 }: MobileControlsProps) {
   const [xyMode, setXyMode] = useState<'move' | 'aim'>('move');
   const [knob, setKnob] = useState({ x: 0, y: 0 });
@@ -133,6 +141,8 @@ export function MobileControls({
     engine?.setTouchFiring(false);
   };
 
+  const canHeal = medkits > 0 && hp < maxHp;
+
   return (
     <div className="pointer-events-none absolute inset-0 select-none">
       {/* Right-side invisible touch-look drag area behind HUD controls */}
@@ -145,15 +155,15 @@ export function MobileControls({
         aria-label="Touch aim area"
       />
 
-      {/* Bottom-Left: Compact XY Toggle + Virtual XY Thumbstick */}
+      {/* Bottom-Left: Bigger XY Toggle + Left Secondary Shoot + Enlarged Virtual XY Thumbstick + Crouch */}
       <div
-        className="pointer-events-auto absolute z-20 flex flex-col items-start gap-1.5"
+        className="pointer-events-auto absolute z-20 flex flex-col items-start gap-2"
         style={{
-          left: 'max(0.5rem, env(safe-area-inset-left))',
-          bottom: 'calc(3.25rem + env(safe-area-inset-bottom))',
+          left: 'max(0.6rem, env(safe-area-inset-left))',
+          bottom: 'calc(3.4rem + env(safe-area-inset-bottom))',
         }}
       >
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onPointerDown={(e) => {
@@ -161,13 +171,14 @@ export function MobileControls({
               e.stopPropagation();
               toggleXyMode();
             }}
-            className={`h-7 px-2 rounded border text-[10px] font-mono font-semibold leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
+            className={`h-10 px-3.5 rounded-md border-2 text-xs font-mono font-bold leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
               xyMode === 'move'
-                ? 'bg-[#38bdf8] text-[#0c1a24] border-[#7dd3fc]'
-                : 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
+                ? 'bg-[#38bdf8] text-[#0c1a24] border-[#bae6fd]'
+                : 'bg-[#e5a93c] text-[#171410] border-[#fde68a]'
             }`}
+            aria-label="Toggle XY movement or aim mode"
           >
-            XY:{xyMode === 'move' ? 'Move' : 'Aim'}
+            XY · {xyMode === 'move' ? 'Move' : 'Aim'}
           </button>
           <button
             type="button"
@@ -176,73 +187,71 @@ export function MobileControls({
               e.stopPropagation();
               engine?.toggleInvertY();
             }}
-            className={`h-7 px-1.5 rounded border text-[10px] font-mono leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
+            className={`h-8 px-2 rounded border text-[10px] font-mono leading-none transition-colors cursor-pointer touch-none whitespace-nowrap shrink-0 ${
               invertY
                 ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
-                : 'bg-[#12110e]/82 text-[#e6dfd1] border-white/20'
+                : 'bg-[#12110e]/82 text-[#e6dfd1] border-white/25'
             }`}
           >
             {invertY ? 'Y-Inv' : 'Y-Std'}
           </button>
         </div>
 
-        <div
-          className="relative w-[92px] h-[92px] rounded-full border border-white/25 bg-[#12110e]/64 touch-none flex items-center justify-center"
-          onPointerDown={onStickDown}
-          onPointerMove={onStickMove}
-          onPointerUp={onStickUp}
-          onPointerCancel={onStickUp}
-          aria-label={xyMode === 'move' ? 'XY movement joystick' : 'XY aim joystick'}
-        >
-          <div className="pointer-events-none absolute w-[64px] h-px bg-white/15" />
-          <div className="pointer-events-none absolute h-[64px] w-px bg-white/15" />
-          <span className="pointer-events-none absolute top-1 text-[8px] font-mono text-white/50 leading-none">
-            Y+
-          </span>
-          <span className="pointer-events-none absolute bottom-1 text-[8px] font-mono text-white/50 leading-none">
-            Y-
-          </span>
-          <span className="pointer-events-none absolute left-1.5 text-[8px] font-mono text-white/50 leading-none">
-            X-
-          </span>
-          <span className="pointer-events-none absolute right-1.5 text-[8px] font-mono text-white/50 leading-none">
-            X+
-          </span>
+        <div className="flex items-end gap-2">
+          <div className="flex flex-col items-center gap-2">
+            {/* Left secondary fire trigger (screenshot layout) */}
+            <button
+              type="button"
+              onPointerDown={onShootDown}
+              onPointerUp={onShootUp}
+              onPointerCancel={onShootUp}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`w-11 h-11 rounded-full border-2 flex items-center justify-center touch-none select-none cursor-pointer transition-transform ${
+                shooting
+                  ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
+                  : 'bg-[#12110e]/80 border-white/30 text-[#f5f2eb]'
+              }`}
+              aria-label="Left shoot button"
+            >
+              <Crosshair className="w-5 h-5" />
+            </button>
 
-          <div
-            className={`pointer-events-none w-9 h-9 rounded-full border-2 ${
-              xyMode === 'move'
-                ? 'bg-[#38bdf8]/45 border-[#7dd3fc]'
-                : 'bg-[#e5a93c]/45 border-[#f0c869]'
-            }`}
-            style={{
-              transform: `translate(${knob.x}px, ${knob.y}px)`,
-            }}
-          />
-        </div>
-      </div>
+            <div
+              className="relative w-[114px] h-[114px] rounded-full border-2 border-white/30 bg-[#12110e]/68 touch-none flex items-center justify-center"
+              onPointerDown={onStickDown}
+              onPointerMove={onStickMove}
+              onPointerUp={onStickUp}
+              onPointerCancel={onStickUp}
+              aria-label={xyMode === 'move' ? 'XY movement joystick' : 'XY aim joystick'}
+            >
+              <div className="pointer-events-none absolute w-[78px] h-px bg-white/15" />
+              <div className="pointer-events-none absolute h-[78px] w-px bg-white/15" />
+              <span className="pointer-events-none absolute top-1.5 text-[9px] font-mono text-white/55 leading-none">
+                Y+
+              </span>
+              <span className="pointer-events-none absolute bottom-1.5 text-[9px] font-mono text-white/55 leading-none">
+                Y-
+              </span>
+              <span className="pointer-events-none absolute left-1.5 text-[9px] font-mono text-white/55 leading-none">
+                X-
+              </span>
+              <span className="pointer-events-none absolute right-1.5 text-[9px] font-mono text-white/55 leading-none">
+                X+
+              </span>
 
-      {/* Bottom-Right: Compact Shoot Button + Tactical Mini-Buttons */}
-      <div
-        className="pointer-events-auto absolute z-20 flex items-end gap-1.5"
-        style={{
-          right: 'max(0.5rem, env(safe-area-inset-right))',
-          bottom: 'calc(3.25rem + env(safe-area-inset-bottom))',
-        }}
-      >
-        <div className="flex flex-col gap-1">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              engine?.triggerTouchReload();
-            }}
-            className="w-10 h-7 rounded border border-white/25 bg-[#12110e]/80 text-[10px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap"
-            aria-label="Reload"
-          >
-            R
-          </button>
+              <div
+                className={`pointer-events-none w-11 h-11 rounded-full border-2 ${
+                  xyMode === 'move'
+                    ? 'bg-[#38bdf8]/48 border-[#7dd3fc]'
+                    : 'bg-[#e5a93c]/48 border-[#f0c869]'
+                }`}
+                style={{
+                  transform: `translate(${knob.x}px, ${knob.y}px)`,
+                }}
+              />
+            </div>
+          </div>
+
           <button
             type="button"
             onPointerDown={(e) => {
@@ -250,44 +259,113 @@ export function MobileControls({
               e.stopPropagation();
               engine?.setTouchCrouch(!crouching);
             }}
-            className={`w-10 h-7 rounded border text-[10px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap ${
+            className={`w-10 h-10 rounded-full border text-[11px] font-mono font-bold touch-none cursor-pointer whitespace-nowrap flex items-center justify-center ${
               crouching
                 ? 'bg-[#38bdf8] text-[#0c1a24] border-[#7dd3fc]'
-                : 'bg-[#12110e]/80 text-[#f5f2eb] border-white/25'
+                : 'bg-[#12110e]/82 text-[#f5f2eb] border-white/25'
             }`}
             aria-label="Toggle crouch"
           >
             Cr
           </button>
         </div>
+      </div>
 
-        <div className="flex flex-col items-end gap-1.5">
-          <div className="flex items-center gap-1">
+      {/* Bottom-Right: Grenade, Medkit, Jump, Reload, Aim & Primary Shoot Cluster */}
+      <div
+        className="pointer-events-auto absolute z-20 flex flex-col items-end gap-2"
+        style={{
+          right: 'max(0.6rem, env(safe-area-inset-right))',
+          bottom: 'calc(3.4rem + env(safe-area-inset-bottom))',
+        }}
+      >
+        {/* Tactical Utilities Row: Grenade & Medkit */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={grenades <= 0}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              engine?.triggerThrowGrenade();
+            }}
+            className={`relative w-11 h-11 rounded-full border flex items-center justify-center touch-none cursor-pointer ${
+              grenades > 0
+                ? 'bg-[#12110e]/84 border-[#e5a93c]/70 text-[#fde68a] active:bg-white/20'
+                : 'bg-[#12110e]/50 border-white/15 text-white/35 cursor-not-allowed'
+            }`}
+            aria-label="Throw frag grenade"
+          >
+            <Bomb className="w-4 h-4" />
+            <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#e5a93c] text-[#171410] text-[9px] font-mono font-bold flex items-center justify-center">
+              {grenades}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canHeal}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              engine?.triggerUseMedkit();
+            }}
+            className={`relative w-11 h-11 rounded-full border flex items-center justify-center touch-none cursor-pointer ${
+              canHeal
+                ? 'bg-[#12110e]/84 border-[#34d399]/75 text-[#6ee7b7] active:bg-white/20'
+                : 'bg-[#12110e]/50 border-white/15 text-white/35 cursor-not-allowed'
+            }`}
+            aria-label="Use medkit"
+          >
+            <Plus className="w-5 h-5 stroke-[2.6]" />
+            <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#34d399] text-[#0b1b15] text-[9px] font-mono font-bold flex items-center justify-center">
+              {medkits}
+            </span>
+          </button>
+        </div>
+
+        {/* Combat Actions: Reload, Aim, Jump & Main Shoot */}
+        <div className="flex items-end gap-2">
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  engine?.setTouchAds(!adsActive);
+                }}
+                className={`h-8 px-2.5 rounded-md border text-[11px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap shrink-0 ${
+                  adsActive
+                    ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
+                    : 'bg-[#12110e]/82 text-[#f5f2eb] border-white/25'
+                }`}
+              >
+                Aim
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  engine?.triggerTouchJump();
+                }}
+                className="h-8 px-2.5 rounded-md border border-white/25 bg-[#12110e]/82 text-[11px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Jump
+              </button>
+            </div>
             <button
               type="button"
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                engine?.setTouchAds(!adsActive);
+                engine?.triggerTouchReload();
               }}
-              className={`h-7 px-2 rounded border text-[10px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap shrink-0 ${
-                adsActive
-                  ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
-                  : 'bg-[#12110e]/80 text-[#f5f2eb] border-white/25'
-              }`}
+              className="w-11 h-11 rounded-full border border-white/25 bg-[#12110e]/84 text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer flex items-center justify-center"
+              aria-label="Reload weapon"
             >
-              Aim
-            </button>
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                engine?.triggerTouchJump();
-              }}
-              className="h-7 px-2 rounded border border-white/25 bg-[#12110e]/80 text-[10px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Jump
+              <RotateCw className="w-4 h-4" />
             </button>
           </div>
 
@@ -297,14 +375,14 @@ export function MobileControls({
             onPointerUp={onShootUp}
             onPointerCancel={onShootUp}
             onContextMenu={(e) => e.preventDefault()}
-            className={`w-[58px] h-[58px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
+            className={`w-[68px] h-[68px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
               shooting
                 ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
                 : 'bg-[#b91c1c]/88 border-[#f87171] text-[#fff5f5]'
             }`}
             aria-label="Shoot weapon"
           >
-            <Crosshair className="w-5 h-5" />
+            <Crosshair className="w-6 h-6" />
             <span className="font-display text-[10px] font-bold tracking-wider uppercase leading-none">
               Shoot
             </span>

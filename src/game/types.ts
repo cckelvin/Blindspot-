@@ -4,7 +4,7 @@ export type WeaponId = 'carbine' | 'shotgun' | 'marksman';
 
 export type Difficulty = 'standard' | 'veteran' | 'elite';
 
-export type MapId = 'highway' | 'harbor' | 'arctic';
+export type MapId = 'highway' | 'refinery' | 'harbor' | 'arctic';
 
 export type GameMode = 'elimination' | 'tdm' | 'domination';
 
@@ -27,17 +27,26 @@ export interface MapConfig {
   captureZone: { x: number; z: number; radius: number };
 }
 
-export const MAP_ORDER: MapId[] = ['highway', 'harbor', 'arctic'];
+export const MAP_ORDER: MapId[] = ['highway', 'refinery', 'harbor', 'arctic'];
 
 export const MAP_CONFIGS: Record<MapId, MapConfig> = {
   highway: {
     id: 'highway',
-    label: 'NY Highway I-95',
-    shortLabel: 'I-95 NY',
-    subtitle: 'Full I-95 Trans-Manhattan Expressway · 12 scattered teams',
+    label: 'Chill City',
+    shortLabel: 'Chill City',
+    subtitle: 'Open NYC Metropolis · Zero exploration barriers · 12 scattered teams',
     halfW: 27,
     halfL: 78,
     captureZone: { x: 0, z: 0, radius: 9.0 },
+  },
+  refinery: {
+    id: 'refinery',
+    label: 'Mesa Refinery',
+    shortLabel: 'Refinery',
+    subtitle: 'Canyon oil facility · helipad, towers & pipe catwalks',
+    halfW: 40,
+    halfL: 46,
+    captureZone: { x: 0, z: 0, radius: 8.5 },
   },
   harbor: {
     id: 'harbor',
@@ -344,6 +353,10 @@ export interface HudSnapshot {
   squads: SquadStatus[];
   teamSize: number;
   mapLoading: boolean;
+  grenades: number;
+  maxGrenades: number;
+  medkits: number;
+  maxMedkits: number;
 }
 
 export interface DifficultyConfig {

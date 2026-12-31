@@ -14,7 +14,7 @@ import {
 import { listActivePublicRtcRooms } from '../server/rtcRooms.ts';
 import { readJsonBody, sendJson, type ServerlessRequest, type ServerlessResponse } from './_http.ts';
 
-const VALID_MAPS = new Set<DbOnlineRoom['mapId']>(['highway', 'harbor', 'arctic']);
+const VALID_MAPS = new Set<DbOnlineRoom['mapId']>(['highway', 'refinery', 'harbor', 'arctic']);
 const VALID_MODES = new Set<DbOnlineRoom['mode']>(['elimination', 'tdm', 'domination']);
 
 function makeRoomCode(): string {

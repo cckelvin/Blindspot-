@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fetchCachedAssetBuffer } from './assetCache';
 import {
+  buildHelipadTexture,
   buildThemedGroundTexture,
   buildThemedSkyTexture,
   type ProceduralTextureSet,
@@ -89,6 +90,7 @@ export interface ScatteredSquadSpawn {
 
 export interface ArenaData {
   mapId: MapId;
+  unbounded: boolean;
   halfW: number;
   halfL: number;
   captureZone: { x: number; z: number; radius: number };
@@ -150,15 +152,23 @@ export function buildArena(
     disposables.push(themed.albedo, themed.roughness, skyTex);
     scene.background = new THREE.Color(0xc8dcf0);
     scene.fog = new THREE.FogExp2(0xc8dcf0, 0.0072);
+  } else if (mapId === 'refinery') {
+    const themed = buildThemedGroundTexture('refinery', maxAniso);
+    groundAlbedoTex = themed.albedo;
+    groundRoughTex = themed.roughness;
+    skyTex = buildThemedSkyTexture('refinery');
+    disposables.push(themed.albedo, themed.roughness, skyTex);
+    scene.background = new THREE.Color(0xc78f6a);
+    scene.fog = new THREE.FogExp2(0xc78f6a, 0.0056);
   } else {
     skyTex = buildThemedSkyTexture('harbor');
     disposables.push(skyTex);
     scene.background = new THREE.Color(0x9fb9d1);
-    scene.fog = new THREE.FogExp2(0x9fb9d1, 0.0019);
+    scene.fog = new THREE.FogExp2(0x9fb9d1, 0.0011);
   }
 
-  // Sky Dome (large radius so real-scale NYC skyline never clips through)
-  const skyGeo = new THREE.SphereGeometry(mapId === 'highway' ? 1150 : 260, 32, 18);
+  // Sky Dome (giant radius on Chill City so open exploration never hits the horizon wall)
+  const skyGeo = new THREE.SphereGeometry(mapId === 'highway' ? 2400 : 280, 32, 18);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
@@ -171,22 +181,48 @@ export function buildArena(
   disposables.push(skyGeo, skyMat);
 
   // 3-Point Lighting Rig tailored per theatre
-  const hemiTop = mapId === 'harbor' ? 0x9cb4c9 : mapId === 'arctic' ? 0xb8daf8 : 0x8db9e6;
-  const hemiBottom = mapId === 'harbor' ? 0x4b5561 : mapId === 'arctic' ? 0x7b96b0 : 0x9e825e;
-  const sunColor = mapId === 'harbor' ? 0xffe4c4 : mapId === 'arctic' ? 0xf2f8ff : 0xfff1d2;
-  const sunIntensity = mapId === 'harbor' ? 2.0 : mapId === 'arctic' ? 2.1 : 2.35;
+  const hemiTop =
+    mapId === 'harbor'
+      ? 0x9cb4c9
+      : mapId === 'arctic'
+        ? 0xb8daf8
+        : mapId === 'refinery'
+          ? 0xf3be8b
+          : 0x8db9e6;
+  const hemiBottom =
+    mapId === 'harbor'
+      ? 0x4b5561
+      : mapId === 'arctic'
+        ? 0x7b96b0
+        : mapId === 'refinery'
+          ? 0x734930
+          : 0x9e825e;
+  const sunColor =
+    mapId === 'harbor'
+      ? 0xffe4c4
+      : mapId === 'arctic'
+        ? 0xf2f8ff
+        : mapId === 'refinery'
+          ? 0xffcf96
+          : 0xfff1d2;
+  const sunIntensity =
+    mapId === 'harbor' ? 2.0 : mapId === 'arctic' ? 2.1 : mapId === 'refinery' ? 2.45 : 2.35;
 
-  const hemiLight = new THREE.HemisphereLight(hemiTop, hemiBottom, mapId === 'arctic' ? 1.05 : 0.92);
+  const hemiLight = new THREE.HemisphereLight(hemiTop, hemiBottom, mapId === 'arctic' ? 1.05 : 0.94);
   group.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight(sunColor, sunIntensity);
-  sunLight.position.set(mapId === 'harbor' ? -48 : 52, mapId === 'harbor' ? 54 : 68, 38);
+  sunLight.position.set(
+    mapId === 'harbor' ? -48 : mapId === 'refinery' ? -64 : 52,
+    mapId === 'harbor' ? 54 : mapId === 'refinery' ? 48 : 68,
+    mapId === 'refinery' ? 42 : 38,
+  );
   if (!isSoftwareGl) {
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(2048, 2048);
     sunLight.shadow.camera.near = 10;
-    sunLight.shadow.camera.far = 190;
-    const d = 58;
+    sunLight.shadow.camera.far = 210;
+    const d = 64;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
@@ -196,14 +232,16 @@ export function buildArena(
   }
   group.add(sunLight);
 
-  const rimLight = new THREE.DirectionalLight(mapId === 'arctic' ? 0x8abef0 : 0x9fc4ec, 0.55);
+  const rimLight = new THREE.DirectionalLight(
+    mapId === 'arctic' ? 0x8abef0 : mapId === 'refinery' ? 0x7ba4d8 : 0x9fc4ec,
+    0.58,
+  );
   rimLight.position.set(-45, 28, -50);
   group.add(rimLight);
 
-  // Ground Plane (harbor sits on ocean quay; highway uses its own real 3D asphalt deck)
+  // Ground Plane (harbor sits on ocean quay; highway uses unlimited raycast floor so Chill City has zero land limits)
   if (mapId === 'highway') {
-    // Invisible raycast plane at y = 0 so impacts & spawns register cleanly before GLB finishes
-    const hitFloorGeo = new THREE.PlaneGeometry(halfW * 2 + 12, halfL * 2 + 12);
+    const hitFloorGeo = new THREE.PlaneGeometry(2800, 2800);
     const hitFloorMat = new THREE.MeshBasicMaterial({
       transparent: true,
       opacity: 0,
@@ -243,7 +281,7 @@ export function buildArena(
     raycastMeshes.push(quay);
     disposables.push(quayGeo, quayMat);
   } else {
-    const groundGeo = new THREE.PlaneGeometry(460, 460, 1, 1);
+    const groundGeo = new THREE.PlaneGeometry(480, 480, 1, 1);
     const groundMat = new THREE.MeshStandardMaterial({
       map: groundAlbedoTex,
       roughnessMap: groundRoughTex,
@@ -260,7 +298,7 @@ export function buildArena(
 
   // Central compacted courtyard / tarmac pad (skip on highway so real GLB road markings show)
   if (mapId !== 'highway') {
-    const padColor = mapId === 'harbor' ? 0x4b535c : 0xb9ccd9;
+    const padColor = mapId === 'harbor' ? 0x4b535c : mapId === 'refinery' ? 0x6b5c4d : 0xb9ccd9;
     const padGeo = new THREE.PlaneGeometry(halfW * 1.62, halfL * 1.68);
     const padMat = new THREE.MeshStandardMaterial({
       color: padColor,
@@ -278,7 +316,7 @@ export function buildArena(
     disposables.push(padGeo, padMat);
 
     // Midline stripe
-    const lineColor = mapId === 'harbor' ? 0xe5a93c : 0xd96b27;
+    const lineColor = mapId === 'harbor' ? 0xe5a93c : mapId === 'refinery' ? 0xe5a93c : 0xd96b27;
     const lineGeo = new THREE.PlaneGeometry(halfW * 1.44, 0.35);
     const lineMat = new THREE.MeshStandardMaterial({
       color: lineColor,
@@ -329,7 +367,7 @@ export function buildArena(
   const arcticOrangeMat = new THREE.MeshStandardMaterial({ color: 0xc95e28, roughness: 0.52, metalness: 0.25 });
   const domeMat = new THREE.MeshStandardMaterial({ color: 0xe6edf4, roughness: 0.45, metalness: 0.14 });
   const rockMat = new THREE.MeshStandardMaterial({
-    color: mapId === 'arctic' ? 0x9ab0c4 : 0xa6835c,
+    color: mapId === 'arctic' ? 0x9ab0c4 : mapId === 'refinery' ? 0xa15538 : 0xa6835c,
     roughness: mapId === 'arctic' ? 0.78 : 0.95,
     metalness: mapId === 'arctic' ? 0.08 : 0.03,
   });
@@ -1003,6 +1041,315 @@ export function buildArena(
       },
     ];
     playerSpawn = { x: 15.5, z: 67.5, yaw: 0 };
+  } else if (mapId === 'refinery') {
+    // === MESA REFINERY: Multi-Part Canyon Petrochemical Yard, Helipad & Elevated Pipe Gantry ===
+    const refinerySteelMat = new THREE.MeshStandardMaterial({
+      color: 0x6f767d,
+      roughness: 0.38,
+      metalness: 0.76,
+    });
+    const tankWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xded9cf,
+      roughness: 0.48,
+      metalness: 0.35,
+    });
+    const rustPipeMat = new THREE.MeshStandardMaterial({
+      color: 0x8f462d,
+      roughness: 0.62,
+      metalness: 0.48,
+    });
+    const amberBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    });
+    const helipadTex = buildHelipadTexture(maxAniso);
+    const helipadDeckMat = new THREE.MeshStandardMaterial({
+      map: helipadTex,
+      roughness: 0.84,
+      metalness: 0.08,
+    });
+    disposables.push(
+      refinerySteelMat,
+      tankWhiteMat,
+      rustPipeMat,
+      amberBeaconMat,
+      helipadTex,
+      helipadDeckMat,
+    );
+
+    const addDistillationTower = (id: string, cx: number, cz: number) => {
+      const tg = new THREE.Group();
+      tg.position.set(cx, 0, cz);
+      const plinthGeo = new THREE.BoxGeometry(5.2, 1.2, 5.2);
+      const colGeo = new THREE.CylinderGeometry(1.45, 1.65, 16.5, 18);
+      const domeGeo = new THREE.SphereGeometry(1.45, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.5);
+      const ringGeo = new THREE.CylinderGeometry(2.15, 2.15, 0.24, 18);
+      const pipeGeo = new THREE.CylinderGeometry(0.32, 0.32, 14.5, 10);
+      const collarGeo = new THREE.TorusGeometry(1.68, 0.09, 6, 18);
+      collarGeo.rotateX(Math.PI / 2);
+      disposables.push(plinthGeo, colGeo, domeGeo, ringGeo, pipeGeo, collarGeo);
+
+      const plinth = new THREE.Mesh(plinthGeo, concreteMat);
+      plinth.position.y = 0.6;
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+      tg.add(plinth);
+      raycastMeshes.push(plinth);
+
+      const col = new THREE.Mesh(colGeo, refinerySteelMat);
+      col.position.y = 9.45;
+      col.castShadow = true;
+      col.receiveShadow = true;
+      tg.add(col);
+      raycastMeshes.push(col);
+
+      const cap = new THREE.Mesh(domeGeo, craneYellowMat);
+      cap.position.y = 17.7;
+      tg.add(cap);
+
+      for (const py of [5.8, 11.2, 15.6]) {
+        const ring = new THREE.Mesh(ringGeo, steelFrameMat);
+        ring.position.y = py;
+        ring.castShadow = true;
+        tg.add(ring);
+        const rail = new THREE.Mesh(collarGeo, craneYellowMat);
+        rail.position.y = py + 0.55;
+        tg.add(rail);
+      }
+
+      const sidePipe = new THREE.Mesh(pipeGeo, rustPipeMat);
+      sidePipe.position.set(1.95, 8.4, 0);
+      sidePipe.castShadow = true;
+      tg.add(sidePipe);
+
+      group.add(tg);
+      addBoxObstacle(id, cx, cz, 5.2, 17.5, 5.2, 'metal', true);
+    };
+
+    const addSphereStorageTank = (id: string, cx: number, cz: number) => {
+      const sg = new THREE.Group();
+      sg.position.set(cx, 0, cz);
+      const radius = 3.2;
+      const padGeo = new THREE.CylinderGeometry(4.2, 4.4, 0.35, 16);
+      const legGeo = new THREE.CylinderGeometry(0.24, 0.28, 5.2, 8);
+      const sphereGeo = new THREE.SphereGeometry(radius, 22, 14);
+      const beltGeo = new THREE.TorusGeometry(radius + 0.06, 0.14, 6, 24);
+      beltGeo.rotateX(Math.PI / 2);
+      const manifoldGeo = new THREE.BoxGeometry(1.1, 0.9, 1.1);
+      disposables.push(padGeo, legGeo, sphereGeo, beltGeo, manifoldGeo);
+
+      const pad = new THREE.Mesh(padGeo, concreteHazardMat);
+      pad.position.y = 0.175;
+      pad.receiveShadow = true;
+      sg.add(pad);
+
+      for (let k = 0; k < 4; k++) {
+        const a = (k * Math.PI) / 2 + Math.PI / 4;
+        const leg = new THREE.Mesh(legGeo, steelFrameMat);
+        leg.position.set(Math.cos(a) * 2.55, 2.6, Math.sin(a) * 2.55);
+        leg.castShadow = true;
+        sg.add(leg);
+      }
+
+      const sphere = new THREE.Mesh(sphereGeo, tankWhiteMat);
+      sphere.position.y = 4.9;
+      sphere.castShadow = true;
+      sphere.receiveShadow = true;
+      sg.add(sphere);
+      raycastMeshes.push(sphere);
+
+      const belt = new THREE.Mesh(beltGeo, craneYellowMat);
+      belt.position.y = 4.9;
+      sg.add(belt);
+
+      const manifold = new THREE.Mesh(manifoldGeo, rustPipeMat);
+      manifold.position.y = 8.25;
+      sg.add(manifold);
+
+      group.add(sg);
+      addBoxObstacle(id, cx, cz, 5.6, 8.2, 5.6, 'metal', true);
+    };
+
+    const addTankerRailcar = (id: string, cx: number, cz: number, colorMat: THREE.Material) => {
+      const rg = new THREE.Group();
+      rg.position.set(cx, 0, cz);
+      const tieGeo = new THREE.BoxGeometry(3.2, 0.1, 0.28);
+      const railGeo = new THREE.BoxGeometry(0.12, 0.14, 14);
+      const chassisGeo = new THREE.BoxGeometry(2.5, 0.35, 11.4);
+      const barrelGeo = new THREE.CylinderGeometry(1.18, 1.18, 10.6, 16);
+      barrelGeo.rotateX(Math.PI / 2);
+      const domeGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.45, 12);
+      const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.18, 12);
+      wheelGeo.rotateZ(Math.PI / 2);
+      disposables.push(tieGeo, railGeo, chassisGeo, barrelGeo, domeGeo, wheelGeo);
+
+      for (let z = -6.2; z <= 6.2; z += 1.0) {
+        const tie = new THREE.Mesh(tieGeo, woodCrateMat);
+        tie.position.set(0, 0.05, z);
+        rg.add(tie);
+      }
+      for (const rx of [-1.05, 1.05]) {
+        const rail = new THREE.Mesh(railGeo, steelFrameMat);
+        rail.position.set(rx, 0.16, 0);
+        rg.add(rail);
+      }
+      for (const wz of [-4.4, -3.5, 3.5, 4.4]) {
+        for (const wx of [-1.05, 1.05]) {
+          const wh = new THREE.Mesh(wheelGeo, steelFrameMat);
+          wh.position.set(wx, 0.52, wz);
+          rg.add(wh);
+        }
+      }
+      const chassis = new THREE.Mesh(chassisGeo, steelFrameMat);
+      chassis.position.y = 0.96;
+      chassis.castShadow = true;
+      rg.add(chassis);
+      raycastMeshes.push(chassis);
+
+      const barrel = new THREE.Mesh(barrelGeo, colorMat);
+      barrel.position.y = 2.28;
+      barrel.castShadow = true;
+      barrel.receiveShadow = true;
+      rg.add(barrel);
+      raycastMeshes.push(barrel);
+
+      const dome = new THREE.Mesh(domeGeo, craneYellowMat);
+      dome.position.y = 3.58;
+      rg.add(dome);
+
+      group.add(rg);
+      addBoxObstacle(id, cx, cz, 2.7, 3.6, 11.4, 'metal', true);
+    };
+
+    const addPipeGantry = (cz: number, spanW: number) => {
+      const gg = new THREE.Group();
+      gg.position.set(0, 0, cz);
+      const colGeo = new THREE.BoxGeometry(0.95, 6.2, 0.95);
+      const crossGeo = new THREE.BoxGeometry(spanW, 0.55, 2.2);
+      const pipeGeo = new THREE.CylinderGeometry(0.32, 0.32, spanW, 10);
+      pipeGeo.rotateZ(Math.PI / 2);
+      disposables.push(colGeo, crossGeo, pipeGeo);
+
+      for (const sx of [-11.5, 11.5]) {
+        for (const sz of [-0.8, 0.8]) {
+          const col = new THREE.Mesh(colGeo, steelFrameMat);
+          col.position.set(sx, 3.1, sz);
+          col.castShadow = true;
+          gg.add(col);
+          raycastMeshes.push(col);
+        }
+        addBoxObstacle(`ref_gantry_col_${cz}_${sx}`, sx, cz, 1.15, 6.2, 2.4, 'metal', true);
+      }
+      const deck = new THREE.Mesh(crossGeo, craneYellowMat);
+      deck.position.y = 5.4;
+      deck.castShadow = true;
+      gg.add(deck);
+      for (const [px, pz, mat] of [
+        [6.1, -0.55, refinerySteelMat],
+        [6.1, 0.55, rustPipeMat],
+        [6.6, 0, tankWhiteMat],
+      ] as const) {
+        const p = new THREE.Mesh(pipeGeo, mat);
+        p.position.set(0, px, pz);
+        p.castShadow = true;
+        gg.add(p);
+      }
+      group.add(gg);
+    };
+
+    // Central raised Helipad (no center blockage so Domination zone & sightlines stay dynamic)
+    const heliGroup = new THREE.Group();
+    const heliDeckGeo = new THREE.BoxGeometry(11.6, 0.24, 11.6);
+    const bollardGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.72, 8);
+    const lightGeo = new THREE.SphereGeometry(0.15, 8, 6);
+    disposables.push(heliDeckGeo, bollardGeo, lightGeo);
+
+    const heliDeck = new THREE.Mesh(heliDeckGeo, helipadDeckMat);
+    heliDeck.position.set(0, 0.12, 0);
+    heliDeck.receiveShadow = true;
+    heliGroup.add(heliDeck);
+    raycastMeshes.push(heliDeck);
+
+    for (const bx of [-5.5, 5.5]) {
+      for (const bz of [-5.5, 5.5]) {
+        const post = new THREE.Mesh(bollardGeo, steelFrameMat);
+        post.position.set(bx, 0.48, bz);
+        post.castShadow = true;
+        heliGroup.add(post);
+        const lamp = new THREE.Mesh(lightGeo, amberBeaconMat);
+        lamp.position.set(bx, 0.9, bz);
+        heliGroup.add(lamp);
+      }
+    }
+    group.add(heliGroup);
+
+    // Architectural refinery landmarks & multi-lane cover
+    addDistillationTower('ref_tower_nw', -20, -15);
+    addDistillationTower('ref_tower_se', 20, 15);
+    addSphereStorageTank('ref_sphere_ne', 21, -18);
+    addSphereStorageTank('ref_sphere_sw', -21, 18);
+    addPipeGantry(-8.8, 38);
+    addPipeGantry(8.8, 38);
+
+    addTankerRailcar('ref_train_w', -29, 0, rustPipeMat);
+    addContainer('ref_tank_e', 29, 0, 3.0, 10.5, 'red', true);
+
+    addJerseyBarrier('ref_mid_nw', -7.2, -5.2, 4.4, true, true);
+    addJerseyBarrier('ref_mid_ne', 7.2, -5.2, 4.4, true, true);
+    addJerseyBarrier('ref_mid_sw', -7.2, 5.2, 4.4, true, true);
+    addJerseyBarrier('ref_mid_se', 7.2, 5.2, 4.4, true, true);
+
+    addContainer('ref_brv_c', 0, -25, 7.6, 2.8, 'sand', false);
+    addContainer('ref_alp_c', 0, 25, 7.6, 2.8, 'olive', false);
+    addSandbagWall('ref_sb_nw', -13, -23, 4.8, true);
+    addSandbagWall('ref_sb_ne', 13, -23, 4.8, true);
+    addSandbagWall('ref_sb_sw', -13, 23, 4.8, true);
+    addSandbagWall('ref_sb_se', 13, 23, 4.8, true);
+
+    addCrateCluster('ref_cr_nw', -9.5, -13, true);
+    addCrateCluster('ref_cr_ne', 9.5, -13, true);
+    addCrateCluster('ref_cr_sw', -9.5, 13, true);
+    addCrateCluster('ref_cr_se', 9.5, 13, true);
+
+    addWatchtower(-30, -30, bravoTrimMat);
+    addWatchtower(30, 30, alphaTrimMat);
+
+    addTeamPylon(-21, -38, bravoTrimMat);
+    addTeamPylon(21, -38, bravoTrimMat);
+    addTeamPylon(-21, 38, alphaTrimMat);
+    addTeamPylon(21, 38, alphaTrimMat);
+
+    coverNodes = [
+      { x: -7.2, z: -2.8, lane: 'mid', side: 'bravo' },
+      { x: 7.2, z: 2.8, lane: 'mid', side: 'alpha' },
+      { x: -9.5, z: -10.5, lane: 'left', side: 'bravo' },
+      { x: 9.5, z: 10.5, lane: 'right', side: 'alpha' },
+      { x: -25.5, z: 0, lane: 'left', side: 'center' },
+      { x: 25.5, z: 0, lane: 'right', side: 'center' },
+      { x: -13, z: -20.5, lane: 'left', side: 'bravo' },
+      { x: 13, z: 20.5, lane: 'right', side: 'alpha' },
+    ];
+    spawnPoints = {
+      alpha: [
+        { x: -17, z: 34, role: 'flank' },
+        { x: -7, z: 31, role: 'scout' },
+        { x: -2.5, z: 35, role: 'support' },
+        { x: 2.5, z: 35, role: 'support' },
+        { x: 7, z: 31, role: 'scout' },
+        { x: 17, z: 34, role: 'flank' },
+      ],
+      bravo: [
+        { x: -17, z: -34, role: 'flank' },
+        { x: -7, z: -31, role: 'scout' },
+        { x: -2.5, z: -35, role: 'support' },
+        { x: 2.5, z: -35, role: 'support' },
+        { x: 7, z: -31, role: 'scout' },
+        { x: 17, z: -34, role: 'flank' },
+      ],
+    };
+    playerSpawn = { x: 0, z: 38, yaw: 0 };
   } else if (mapId === 'harbor') {
     // === HARBOR YARD: Tight Cargo Container Canyons + Central Pier ===
     addContainer('harb_mid_w', -10.5, 0, 2.8, 10.5, 'red', true);
@@ -1136,37 +1483,32 @@ export function buildArena(
     playerSpawn = { x: 0, z: 35, yaw: 0 };
   }
 
-  // Perimeter Walls (invisible collision bounds on highway so real retaining walls stay unobstructed)
-  if (mapId === 'highway') {
-    addBoxObstacle('bound_n', 0, -halfL - 1.0, halfW * 2 + 4, 4.0, 2.0, 'concrete', false);
-    addBoxObstacle('bound_s', 0, halfL + 1.0, halfW * 2 + 4, 4.0, 2.0, 'concrete', false);
-    addBoxObstacle('bound_w', -halfW - 1.0, 0, 2.0, 4.0, halfL * 2 + 4, 'concrete', false);
-    addBoxObstacle('bound_e', halfW + 1.0, 0, 2.0, 4.0, halfL * 2 + 4, 'concrete', false);
-  } else {
+  // Perimeter Walls: completely omitted on Chill City so players have zero land limits or barriers!
+  if (mapId === 'harbor' || mapId === 'arctic') {
     perimeterWall('bound_n', 0, -halfL - 1.2, halfW * 2 + 4, 2.2);
     perimeterWall('bound_s', 0, halfL + 1.2, halfW * 2 + 4, 2.2);
     perimeterWall('bound_w', -halfW - 1.2, 0, 2.2, halfL * 2 + 4);
     perimeterWall('bound_e', halfW + 1.2, 0, 2.2, halfL * 2 + 4);
   }
 
-  // Horizon landmarks: Glacial Peaks (Arctic)
-  if (mapId !== 'harbor' && mapId !== 'highway') {
+  // Horizon landmarks: Glacial Peaks (Arctic) & Canyon Mesas (Refinery)
+  if (mapId === 'arctic' || mapId === 'refinery') {
     const rockGeo = new THREE.DodecahedronGeometry(1, 1);
     disposables.push(rockGeo);
-    const cliffCount = 48;
+    const cliffCount = mapId === 'refinery' ? 56 : 48;
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, cliffCount);
     rockInst.receiveShadow = true;
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
     for (let i = 0; i < cliffCount; i++) {
       const angle = (i / cliffCount) * Math.PI * 2;
-      const ring = 64 + (i % 4) * 14 + Math.sin(i * 3.1) * 7;
+      const ring = (mapId === 'refinery' ? 68 : 64) + (i % 4) * 14 + Math.sin(i * 3.1) * 7;
       const rx = Math.cos(angle) * ring * 1.15;
       const rz = Math.sin(angle) * ring * 1.25;
-      const sx = 8 + (i % 5) * 3.4;
-      const sy = (mapId === 'arctic' ? 8 : 5) + ((i * 7) % 9) * (mapId === 'arctic' ? 2.4 : 1.9);
-      const sz = 7 + ((i * 3) % 5) * 3.1;
-      dummy.position.set(rx, sy * 0.38 - 1.2, rz);
+      const sx = (mapId === 'refinery' ? 11 : 8) + (i % 5) * 3.8;
+      const sy = (mapId === 'arctic' ? 8 : 7.5) + ((i * 7) % 9) * (mapId === 'arctic' ? 2.4 : 2.1);
+      const sz = (mapId === 'refinery' ? 9 : 7) + ((i * 3) % 5) * 3.4;
+      dummy.position.set(rx, sy * 0.36 - 1.2, rz);
       dummy.rotation.set(0, angle + i * 0.5, 0);
       dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix();
@@ -1174,7 +1516,7 @@ export function buildArena(
 
       const tint = 0.85 + ((i * 19) % 10) * 0.028;
       if (mapId === 'arctic') color.setRGB(tint * 0.92, tint * 0.97, tint);
-      else color.setRGB(tint, tint * 0.94, tint * 0.86);
+      else color.setRGB(tint * 1.06, tint * 0.72, tint * 0.54);
       rockInst.setColorAt(i, color);
     }
     rockInst.instanceMatrix.needsUpdate = true;
@@ -1231,6 +1573,7 @@ export function buildArena(
 
   return {
     mapId,
+    unbounded: mapId === 'highway',
     halfW,
     halfL,
     captureZone: { ...cfg.captureZone },

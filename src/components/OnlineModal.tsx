@@ -558,13 +558,13 @@ export function OnlineModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <span className="text-[11px] font-mono text-[#a89f8d] uppercase">Map</span>
-                  <div className="flex gap-1 p-1 rounded bg-[#12110e] border border-white/12">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded bg-[#12110e] border border-white/12">
                     {MAP_ORDER.map((mId) => (
                       <button
                         key={mId}
                         type="button"
                         onClick={() => setRoomMap(mId)}
-                        className={`flex-1 py-1.5 text-xs rounded cursor-pointer whitespace-nowrap ${
+                        className={`py-1.5 px-1.5 text-xs rounded cursor-pointer whitespace-nowrap truncate ${
                           roomMap === mId
                             ? 'bg-[#38bdf8] text-[#0c1a24] font-semibold'
                             : 'text-[#c9c2b4] hover:bg-white/10'
