@@ -14,7 +14,20 @@ import {
   type StrikeSixNetClient,
   type UserProfile,
 } from '../game/net';
-import { MAP_CONFIGS, MAP_ORDER, MODE_CONFIGS, MODE_ORDER, type GameMode, type MapId, type Team } from '../game/types';
+import {
+  DEFAULT_TEAM_SIZE,
+  MAP_CONFIGS,
+  MAP_ORDER,
+  MAX_TEAM_SIZE,
+  MIN_TEAM_SIZE,
+  MODE_CONFIGS,
+  MODE_ORDER,
+  type GameMode,
+  type MapId,
+  type Team,
+} from '../game/types';
+
+const TEAM_SIZE_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
 
 type Tab = 'online' | 'account' | 'leaderboard';
 
@@ -28,6 +41,7 @@ interface OnlineModalProps {
   publicRooms: PublicRoomSummary[];
   defaultMapId: MapId;
   defaultMode: GameMode;
+  defaultTeamSize?: number;
   onAuthenticated: (token: string, user: UserProfile) => void;
   onSignOut: () => void;
   onRoomChange: (room: NetRoomState | null) => void;
@@ -44,6 +58,7 @@ export function OnlineModal({
   publicRooms,
   defaultMapId,
   defaultMode,
+  defaultTeamSize = DEFAULT_TEAM_SIZE,
   onAuthenticated,
   onSignOut,
   onRoomChange,
@@ -69,6 +84,9 @@ export function OnlineModal({
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [roomMap, setRoomMap] = useState<MapId>(defaultMapId);
   const [roomMode, setRoomMode] = useState<GameMode>(defaultMode);
+  const [roomTeamSize, setRoomTeamSize] = useState<number>(() =>
+    Math.max(MIN_TEAM_SIZE, Math.min(MAX_TEAM_SIZE, Math.round(defaultTeamSize || DEFAULT_TEAM_SIZE))),
+  );
   const [alphaNameInput, setAlphaNameInput] = useState('Alpha');
   const [bravoNameInput, setBravoNameInput] = useState('Bravo');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
@@ -80,11 +98,14 @@ export function OnlineModal({
     if (!open) return;
     setRoomMap(defaultMapId);
     setRoomMode(defaultMode);
+    setRoomTeamSize(
+      Math.max(MIN_TEAM_SIZE, Math.min(MAX_TEAM_SIZE, Math.round(defaultTeamSize || DEFAULT_TEAM_SIZE))),
+    );
     setPeerStates(netClient.getPeerStates());
     void apiHealth()
       .then((h) => setTursoReady(h.tursoConfigured))
       .catch(() => {});
-  }, [open, defaultMapId, defaultMode, netClient]);
+  }, [open, defaultMapId, defaultMode, defaultTeamSize, netClient]);
 
   useEffect(() => {
     if (!open || !user || tab !== 'account') return;
@@ -205,7 +226,7 @@ export function OnlineModal({
   const handleQuickMatch = () => {
     setLobbyError(null);
     setRoomBusy(true);
-    netClient.send({ type: 'room:quick', mapId: roomMap, mode: roomMode });
+    netClient.send({ type: 'room:quick', mapId: roomMap, mode: roomMode, teamSize: roomTeamSize });
   };
 
   const handleCreateRoom = () => {
@@ -217,6 +238,7 @@ export function OnlineModal({
       mode: roomMode,
       alphaName: alphaNameInput.trim() || 'Alpha',
       bravoName: bravoNameInput.trim() || 'Bravo',
+      teamSize: roomTeamSize,
       isPrivate: false,
     });
   };
@@ -247,15 +269,22 @@ export function OnlineModal({
     nextMode: GameMode,
     nextAlphaName?: string,
     nextBravoName?: string,
+    nextTeamSize?: number,
   ) => {
+    const clampedSize = Math.max(
+      MIN_TEAM_SIZE,
+      Math.min(MAX_TEAM_SIZE, Math.round(nextTeamSize ?? room?.teamSize ?? roomTeamSize)),
+    );
     setRoomMap(nextMap);
     setRoomMode(nextMode);
+    setRoomTeamSize(clampedSize);
     netClient.send({
       type: 'room:config',
       mapId: nextMap,
       mode: nextMode,
       alphaName: nextAlphaName ?? alphaNameInput,
       bravoName: nextBravoName ?? bravoNameInput,
+      teamSize: clampedSize,
     });
   };
 
@@ -269,7 +298,13 @@ export function OnlineModal({
   const p2pConnectedCount = remotePeers.filter((p) => peerStates[p.userId] === 'p2p').length;
   const alphaPlayers = room?.players.filter((p) => p.team === 'alpha') ?? [];
   const bravoPlayers = room?.players.filter((p) => p.team === 'bravo') ?? [];
-  const targetPerTeam = Math.max(3, Math.min(6, Math.max(alphaPlayers.length, bravoPlayers.length)));
+  const targetPerTeam = Math.max(
+    MIN_TEAM_SIZE,
+    Math.min(
+      MAX_TEAM_SIZE,
+      Math.max(room?.teamSize ?? DEFAULT_TEAM_SIZE, alphaPlayers.length, bravoPlayers.length),
+    ),
+  );
   const alphaNpcFill = Math.max(0, targetPerTeam - alphaPlayers.length);
   const bravoNpcFill = Math.max(0, targetPerTeam - bravoPlayers.length);
 
@@ -505,7 +540,7 @@ export function OnlineModal({
           {tab === 'online' && !user && (
             <div className="flex flex-col items-start gap-3 p-4 rounded bg-[#12110e] border border-white/12">
               <p className="text-sm text-[#e6dfd1]">
-                Sign in or create a free account to host rooms, join live 6v6 matches, and save your stats to the global leaderboard.
+                Sign in or create a free account to host rooms, join live squad matches, and save your stats to the global leaderboard.
               </p>
               <button
                 type="button"
@@ -559,6 +594,33 @@ export function OnlineModal({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-mono text-[#a89f8d] uppercase">
+                    Players Per Team (1–6 · NPC fill)
+                  </span>
+                  <span className="text-[11px] font-mono text-[#e5a93c] tabular-nums">
+                    {roomTeamSize}v{roomTeamSize}
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 gap-1 p-1 rounded bg-[#12110e] border border-white/12">
+                  {TEAM_SIZE_OPTIONS.map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setRoomTeamSize(count)}
+                      className={`py-1.5 text-xs font-mono tabular-nums rounded cursor-pointer ${
+                        roomTeamSize === count
+                          ? 'bg-[#e5a93c] text-[#171410] font-bold'
+                          : 'text-[#c9c2b4] hover:bg-white/10'
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -655,10 +717,12 @@ export function OnlineModal({
                       >
                         <div className="min-w-0 truncate">
                           <span className="font-mono font-semibold text-[#e5a93c]">{r.code}</span>
-                          <span className="text-[#a89f8d]"> · {MAP_CONFIGS[r.mapId].shortLabel} · {MODE_CONFIGS[r.mode].shortLabel}</span>
+                          <span className="text-[#a89f8d]">
+                            {' '}· {MAP_CONFIGS[r.mapId].shortLabel} · {MODE_CONFIGS[r.mode].shortLabel} · {r.teamSize ?? Math.max(1, Math.round(r.maxPlayers / 2))}v{r.teamSize ?? Math.max(1, Math.round(r.maxPlayers / 2))}
+                          </span>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-[#cfc7b8]">{r.playerCount}/{r.maxPlayers}</span>
+                          <span className="font-mono text-[#cfc7b8] tabular-nums">{r.playerCount}/{r.maxPlayers}</span>
                           <button
                             type="button"
                             onClick={() => handleJoinRoom(r.code)}
@@ -692,7 +756,9 @@ export function OnlineModal({
                 </div>
                 <div className="text-right text-xs font-mono text-[#cfc7b8]">
                   <div>{MAP_CONFIGS[room.mapId].label}</div>
-                  <div className="text-[#e5a93c]">{MODE_CONFIGS[room.mode].label}</div>
+                  <div className="text-[#e5a93c]">
+                    {MODE_CONFIGS[room.mode].label} · {targetPerTeam}v{targetPerTeam}
+                  </div>
                   <div className="text-[10px] text-[#7dd3fc]">
                     {remotePeers.length === 0
                       ? 'WebRTC ready — share code to invite'
@@ -722,6 +788,35 @@ export function OnlineModal({
                         <option key={modeId} value={modeId}>{MODE_CONFIGS[modeId].label}</option>
                       ))}
                     </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#12110e] border border-white/15">
+                    <span className="text-[11px] font-mono text-[#a89f8d] uppercase">
+                      Team Size
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {TEAM_SIZE_OPTIONS.map((count) => {
+                        const active = targetPerTeam === count;
+                        const minAllowed = Math.max(alphaPlayers.length, bravoPlayers.length);
+                        const disabled = count < minAllowed;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() =>
+                              handleHostConfig(room.mapId, room.mode, alphaNameInput, bravoNameInput, count)
+                            }
+                            className={`w-7 py-1 text-xs font-mono tabular-nums rounded cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                              active
+                                ? 'bg-[#e5a93c] text-[#171410] font-bold'
+                                : 'text-[#c9c2b4] hover:bg-white/10'
+                            }`}
+                          >
+                            {count}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <input
@@ -786,7 +881,7 @@ export function OnlineModal({
                   })}
                   {alphaNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
-                      +{alphaNpcFill} NPC fill (min 3v3)
+                      +{alphaNpcFill} NPC fill ({targetPerTeam} per team)
                     </div>
                   )}
                 </div>
@@ -830,7 +925,7 @@ export function OnlineModal({
                   })}
                   {bravoNpcFill > 0 && (
                     <div className="text-[10px] font-mono text-[#9e9585]">
-                      +{bravoNpcFill} NPC fill (min 3v3)
+                      +{bravoNpcFill} NPC fill ({targetPerTeam} per team)
                     </div>
                   )}
                 </div>

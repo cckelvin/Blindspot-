@@ -51,9 +51,85 @@ body,
   animation: feed-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hitmarker-animate,
-  .feed-entry {
-    animation-duration: 1ms;
+@keyframes splash-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
+
+@keyframes splash-kicker {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes splash-fill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes splash-scan {
+  0% {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  30% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0.35;
+    transform: translateX(0);
+  }
+}
+
+.splash-kicker-anim {
+  animation: splash-kicker 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.splash-title-anim {
+  opacity: 0;
+  animation: splash-rise 750ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+}
+
+.splash-credit-anim {
+  opacity: 0;
+  animation: splash-rise 700ms cubic-bezier(0.16, 1, 0.3, 1) 420ms forwards;
+}
+
+.splash-rule-anim {
+  opacity: 0;
+  animation: splash-scan 900ms cubic-bezier(0.16, 1, 0.3, 1) 260ms forwards;
+}
+
+.splash-bar-anim {
+  transform-origin: left center;
+  animation: splash-fill 4000ms linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hitmarker-animate,
+  .feed-entry,
+  .splash-kicker-anim,
+  .splash-title-anim,
+  .splash-credit-anim,
+  .splash-rule-anim,
+  .splash-bar-anim {
+    animation-duration: 1ms;
+    animation-delay: 0ms;
+  }
+}
+

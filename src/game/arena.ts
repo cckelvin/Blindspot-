@@ -100,6 +100,7 @@ export interface ArenaData {
   playerSpawn: { x: number; z: number; yaw: number };
   raycastMeshes: THREE.Object3D[];
   radarDish: THREE.Object3D | null;
+  whenReady: Promise<void>;
   setCaptureVisual: (visible: boolean, owner: Team | null, progress: number) => void;
   update: (dt: number, elapsed: number) => void;
   dispose: () => void;
@@ -773,10 +774,11 @@ export function buildArena(
   let playerSpawn = { x: 0, z: 36, yaw: 0 };
 
   let disposed = false;
+  let whenReady: Promise<void> = Promise.resolve();
 
   if (mapId === 'highway') {
     // === NY HIGHWAY I-95: Real-scale Cached Trans-Manhattan Expressway GLB (Full Corridor) ===
-    void loadHighwayModel().then((template) => {
+    whenReady = loadHighwayModel().then((template) => {
       if (disposed || !template) return;
       const clone = template.clone(true);
       group.add(clone);
@@ -853,9 +855,9 @@ export function buildArena(
         { x: 15, z: -64, role: 'flank' },
       ],
     };
-    // 12 widely scattered teams × 4 soldiers across the full 54m × 156m expressway
+    // 12 widely scattered teams × up to 6 soldiers across the full 54m × 156m expressway
     scatteredSquadSpawns = [
-      // 0: Alpha (South-East Ramp — Player + 3 allies = 4 soldiers)
+      // 0: Alpha (South-East Ramp — Player + up to 5 allies)
       {
         squadId: 0,
         members: [
@@ -863,6 +865,8 @@ export function buildArena(
           { x: 17.5, z: 61.5, role: 'support' },
           { x: 20.5, z: 64.5, role: 'flank' },
           { x: 14.5, z: 66.0, role: 'scout' },
+          { x: 22.5, z: 61.5, role: 'flank' },
+          { x: 22.0, z: 66.0, role: 'support' },
         ],
       },
       // 1: Bravo (Far North-West Tunnel)
@@ -873,6 +877,8 @@ export function buildArena(
           { x: -18.0, z: -63.5, role: 'scout' },
           { x: -21.5, z: -57.5, role: 'support' },
           { x: -17.0, z: -58.0, role: 'scout' },
+          { x: -25.0, z: -61.5, role: 'support' },
+          { x: -15.5, z: -60.5, role: 'flank' },
         ],
       },
       // 2: Charlie (Far North-East Tunnel)
@@ -883,6 +889,8 @@ export function buildArena(
           { x: 11.0, z: -63.0, role: 'scout' },
           { x: 7.0, z: -57.5, role: 'flank' },
           { x: 12.0, z: -58.0, role: 'scout' },
+          { x: 16.0, z: -63.0, role: 'flank' },
+          { x: 16.0, z: -58.0, role: 'support' },
         ],
       },
       // 3: Delta (North-West Express)
@@ -893,6 +901,8 @@ export function buildArena(
           { x: -18.5, z: -39.5, role: 'scout' },
           { x: -22.5, z: -34.5, role: 'support' },
           { x: -17.5, z: -34.0, role: 'scout' },
+          { x: -25.0, z: -37.5, role: 'flank' },
+          { x: -14.5, z: -37.0, role: 'support' },
         ],
       },
       // 4: Echo (North-East Express)
@@ -903,6 +913,8 @@ export function buildArena(
           { x: 18.0, z: -39.5, role: 'scout' },
           { x: 13.5, z: -34.0, role: 'flank' },
           { x: 18.5, z: -34.5, role: 'scout' },
+          { x: 22.0, z: -39.5, role: 'flank' },
+          { x: 22.0, z: -34.5, role: 'support' },
         ],
       },
       // 5: Foxtrot (Mid-North West Carriageway)
@@ -913,6 +925,8 @@ export function buildArena(
           { x: -17.5, z: -17.0, role: 'flank' },
           { x: -22.0, z: -11.5, role: 'support' },
           { x: -17.0, z: -11.5, role: 'scout' },
+          { x: -25.0, z: -15.0, role: 'flank' },
+          { x: -14.0, z: -14.5, role: 'support' },
         ],
       },
       // 6: Golf (Mid-North East Carriageway)
@@ -923,6 +937,8 @@ export function buildArena(
           { x: 18.0, z: -17.0, role: 'scout' },
           { x: 13.5, z: -11.5, role: 'flank' },
           { x: 18.5, z: -11.5, role: 'scout' },
+          { x: 22.0, z: -17.0, role: 'flank' },
+          { x: 22.0, z: -12.0, role: 'support' },
         ],
       },
       // 7: Hotel (Center-South West Carriageway)
@@ -933,6 +949,8 @@ export function buildArena(
           { x: -17.5, z: 7.0, role: 'scout' },
           { x: -22.0, z: 12.5, role: 'support' },
           { x: -17.0, z: 12.0, role: 'scout' },
+          { x: -25.0, z: 9.5, role: 'flank' },
+          { x: -14.0, z: 9.5, role: 'support' },
         ],
       },
       // 8: India (Center-South East Carriageway)
@@ -943,6 +961,8 @@ export function buildArena(
           { x: 18.0, z: 7.0, role: 'support' },
           { x: 13.5, z: 12.5, role: 'flank' },
           { x: 18.5, z: 12.0, role: 'scout' },
+          { x: 22.0, z: 7.0, role: 'flank' },
+          { x: 22.0, z: 12.0, role: 'support' },
         ],
       },
       // 9: Juliet (South-West Approach)
@@ -953,6 +973,8 @@ export function buildArena(
           { x: -17.5, z: 34.0, role: 'flank' },
           { x: -22.0, z: 39.5, role: 'support' },
           { x: -17.5, z: 39.5, role: 'scout' },
+          { x: -25.0, z: 36.5, role: 'flank' },
+          { x: -14.5, z: 36.5, role: 'support' },
         ],
       },
       // 10: Kilo (South-East Approach)
@@ -963,6 +985,8 @@ export function buildArena(
           { x: 18.5, z: 34.0, role: 'scout' },
           { x: 14.0, z: 39.5, role: 'support' },
           { x: 18.5, z: 39.5, role: 'scout' },
+          { x: 22.0, z: 34.0, role: 'flank' },
+          { x: 22.0, z: 39.0, role: 'support' },
         ],
       },
       // 11: Lima (Far South-West Ramp)
@@ -973,6 +997,8 @@ export function buildArena(
           { x: -6.5, z: 61.0, role: 'flank' },
           { x: -11.5, z: 65.5, role: 'support' },
           { x: -6.0, z: 65.5, role: 'scout' },
+          { x: -11.5, z: 56.5, role: 'flank' },
+          { x: -6.0, z: 56.5, role: 'support' },
         ],
       },
     ];
@@ -1216,6 +1242,7 @@ export function buildArena(
     playerSpawn,
     raycastMeshes,
     radarDish,
+    whenReady,
     setCaptureVisual: (visible: boolean, owner: Team | null, progress: number) => {
       capGroup.visible = visible;
       if (!visible) return;

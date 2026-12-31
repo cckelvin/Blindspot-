@@ -64,6 +64,7 @@ interface RoomState {
   mode: GameMode;
   alphaName: string;
   bravoName: string;
+  teamSize: number;
   status: 'lobby' | 'playing' | 'ended';
   alphaScore: number;
   bravoScore: number;
@@ -85,12 +86,19 @@ export interface PublicRoomSummary {
   playerCount: number;
   alphaCount: number;
   bravoCount: number;
+  teamSize?: number;
   maxPlayers: number;
   hostUsername: string;
 }
 
 const rooms = new Map<string, RoomState>();
 const authedSockets = new Set<WebSocket>();
+
+function clampTeamSize(v: unknown, fallback = 4): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1, Math.min(MAX_PLAYERS_PER_TEAM, Math.round(n)));
+}
 
 function syncRoomToDb(room: RoomState): void {
   if (room.isPrivate) return;
@@ -108,7 +116,8 @@ function syncRoomToDb(room: RoomState): void {
     playerCount: room.players.size,
     alphaCount: alpha,
     bravoCount: bravo,
-    maxPlayers: MAX_PLAYERS_PER_TEAM * 2,
+    teamSize: room.teamSize,
+    maxPlayers: room.teamSize * 2,
   });
 }
 
@@ -175,6 +184,7 @@ function serializeRoom(room: RoomState) {
     alphaScore: room.alphaScore,
     bravoScore: room.bravoScore,
     targetScore: MODE_TARGETS[room.mode],
+    teamSize: room.teamSize,
     isPrivate: room.isPrivate,
     players: Array.from(room.players.values()).map((p) => ({
       userId: p.userId,
@@ -216,7 +226,8 @@ export function listPublicRooms(): PublicRoomSummary[] {
       playerCount: room.players.size,
       alphaCount: alpha,
       bravoCount: bravo,
-      maxPlayers: MAX_PLAYERS_PER_TEAM * 2,
+      teamSize: room.teamSize,
+      maxPlayers: room.teamSize * 2,
       hostUsername: host?.username ?? 'Host',
     });
   }
@@ -294,9 +305,9 @@ async function finishRoomMatch(room: RoomState, winnerTeam: Team, reason: string
 function getSpawnForTeam(team: Team, slotIndex: number): { x: number; y: number; z: number; yaw: number } {
   const spread = ((slotIndex % 6) - 2.5) * 4.0;
   if (team === 'alpha') {
-    return { x: spread, y: 0, z: 34, yaw: Math.PI };
+    return { x: spread, y: 0, z: 34, yaw: 0 };
   }
-  return { x: spread, y: 0, z: -34, yaw: 0 };
+  return { x: spread, y: 0, z: -34, yaw: Math.PI };
 }
 
 function createOrJoinRoom(
@@ -321,15 +332,15 @@ function createOrJoinRoom(
   }
 
   const { alpha, bravo } = countTeams(room);
-  if (alpha + bravo >= MAX_PLAYERS_PER_TEAM * 2) {
-    sendJson(ws, { type: 'error', message: 'Room is full (6v6 max).' });
+  if (alpha + bravo >= room.teamSize * 2) {
+    sendJson(ws, { type: 'error', message: `Room is full (${room.teamSize}v${room.teamSize} max).` });
     return;
   }
 
   let team: Team;
-  if (preferredTeam === 'alpha' && alpha < MAX_PLAYERS_PER_TEAM) {
+  if (preferredTeam === 'alpha' && alpha < room.teamSize) {
     team = 'alpha';
-  } else if (preferredTeam === 'bravo' && bravo < MAX_PLAYERS_PER_TEAM) {
+  } else if (preferredTeam === 'bravo' && bravo < room.teamSize) {
     team = 'bravo';
   } else {
     team = alpha <= bravo ? 'alpha' : 'bravo';
@@ -479,6 +490,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
         const mode: GameMode = VALID_MODES.has(msg.mode as GameMode) ? (msg.mode as GameMode) : 'tdm';
         const alphaName = validateTeamName(msg.alphaName, 'Alpha');
         const bravoName = validateTeamName(msg.bravoName, 'Bravo');
+        const teamSize = clampTeamSize(msg.teamSize, 4);
         const isPrivate = false; // rooms are always public so anybody anywhere can see & join
         const code = generateRoomCode();
         const room: RoomState = {
@@ -488,6 +500,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
           mode,
           alphaName,
           bravoName,
+          teamSize,
           status: 'lobby',
           alphaScore: 0,
           bravoScore: 0,
@@ -520,10 +533,11 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       if (type === 'room:quick') {
         const mapId: MapId = VALID_MAPS.has(msg.mapId as MapId) ? (msg.mapId as MapId) : 'highway';
         const mode: GameMode = VALID_MODES.has(msg.mode as GameMode) ? (msg.mode as GameMode) : 'tdm';
+        const teamSize = clampTeamSize(msg.teamSize, 4);
         let bestRoom: RoomState | null = null;
         for (const r of rooms.values()) {
           if (r.isPrivate || r.status === 'ended') continue;
-          if (r.players.size >= MAX_PLAYERS_PER_TEAM * 2) continue;
+          if (r.players.size >= r.teamSize * 2) continue;
           if (r.mapId === mapId && r.mode === mode) {
             bestRoom = r;
             break;
@@ -539,6 +553,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
             mode,
             alphaName: 'Alpha',
             bravoName: 'Bravo',
+            teamSize,
             status: 'lobby',
             alphaScore: 0,
             bravoScore: 0,
@@ -568,9 +583,9 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       if (type === 'room:switchTeam' && room.status === 'lobby') {
         const target: Team = msg.team === 'alpha' ? 'alpha' : msg.team === 'bravo' ? 'bravo' : self.team === 'alpha' ? 'bravo' : 'alpha';
         const { alpha, bravo } = countTeams(room);
-        if (target === 'alpha' && self.team !== 'alpha' && alpha < MAX_PLAYERS_PER_TEAM) {
+        if (target === 'alpha' && self.team !== 'alpha' && alpha < room.teamSize) {
           self.team = 'alpha';
-        } else if (target === 'bravo' && self.team !== 'bravo' && bravo < MAX_PLAYERS_PER_TEAM) {
+        } else if (target === 'bravo' && self.team !== 'bravo' && bravo < room.teamSize) {
           self.team = 'bravo';
         }
         broadcast(room, { type: 'room:state', room: serializeRoom(room) });
@@ -580,6 +595,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       if (type === 'room:config' && room.hostUserId === session.userId && room.status === 'lobby') {
         if (VALID_MAPS.has(msg.mapId as MapId)) room.mapId = msg.mapId as MapId;
         if (VALID_MODES.has(msg.mode as GameMode)) room.mode = msg.mode as GameMode;
+        if (msg.teamSize !== undefined) room.teamSize = clampTeamSize(msg.teamSize, room.teamSize);
         if (typeof msg.alphaName === 'string') room.alphaName = validateTeamName(msg.alphaName, room.alphaName);
         if (typeof msg.bravoName === 'string') room.bravoName = validateTeamName(msg.bravoName, room.bravoName);
         syncRoomToDb(room);

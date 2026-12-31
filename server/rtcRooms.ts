@@ -46,6 +46,7 @@ export interface RtcRoomState {
   alphaScore: number;
   bravoScore: number;
   targetScore: number;
+  teamSize: number;
   isPrivate: boolean;
   players: RtcRoomPlayer[];
 }
@@ -89,6 +90,12 @@ function normalizeWeaponId(value: unknown): RtcWeaponId {
   return VALID_WEAPONS.has(value as RtcWeaponId) ? (value as RtcWeaponId) : 'carbine';
 }
 
+function normalizeTeamSize(value: unknown, fallback = 4): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1, Math.min(MAX_PLAYERS_PER_TEAM, Math.round(n)));
+}
+
 export function finiteClamp(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, value));
@@ -97,9 +104,11 @@ export function finiteClamp(value: unknown, min: number, max: number, fallback: 
 function getSpawnForTeam(team: RtcTeam, slotIndex: number): { x: number; y: number; z: number; yaw: number } {
   const spread = ((slotIndex % 6) - 2.5) * 4.0;
   if (team === 'alpha') {
-    return { x: spread, y: 0, z: 34, yaw: Math.PI };
+    // FPS camera yaw=0 faces north (-Z) toward center/Bravo
+    return { x: spread, y: 0, z: 34, yaw: 0 };
   }
-  return { x: spread, y: 0, z: -34, yaw: 0 };
+  // FPS camera yaw=PI faces south (+Z) toward center/Alpha
+  return { x: spread, y: 0, z: -34, yaw: Math.PI };
 }
 
 function makeRoomCode(): string {
@@ -144,7 +153,7 @@ async function reconcileRoomRoster(db: Client, code: string): Promise<RtcRoomSta
   const now = Date.now();
   const roomRes = await db.execute({
     sql: `SELECT room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
-                 status, alpha_score, bravo_score
+                 status, alpha_score, bravo_score, team_size
           FROM online_rooms WHERE room_code = ? LIMIT 1`,
     args: [code],
   });
@@ -220,6 +229,7 @@ async function reconcileRoomRoster(db: Client, code: string): Promise<RtcRoomSta
   const statusRaw = String(rRow.status ?? 'lobby');
   const status: RtcRoomState['status'] =
     statusRaw === 'playing' || statusRaw === 'ended' ? statusRaw : 'lobby';
+  const teamSize = normalizeTeamSize(rRow.team_size ?? 4);
 
   return {
     code,
@@ -232,6 +242,7 @@ async function reconcileRoomRoster(db: Client, code: string): Promise<RtcRoomSta
     alphaScore: Number(rRow.alpha_score ?? 0),
     bravoScore: Number(rRow.bravo_score ?? 0),
     targetScore: MODE_TARGETS[mode],
+    teamSize,
     isPrivate: false,
     players,
   };
@@ -242,7 +253,7 @@ export async function listActivePublicRtcRooms(): Promise<DbOnlineRoom[]> {
   await pruneStaleRoomsAndSignals(db);
   const res = await db.execute({
     sql: `SELECT r.room_code, r.host_user_id, r.host_name, r.map_id, r.mode, r.alpha_name, r.bravo_name,
-                 r.status, r.max_players,
+                 r.status, r.team_size, r.max_players,
                  COUNT(p.user_id) AS live_count,
                  SUM(CASE WHEN p.team = 'alpha' THEN 1 ELSE 0 END) AS live_alpha,
                  SUM(CASE WHEN p.team = 'bravo' THEN 1 ELSE 0 END) AS live_bravo
@@ -257,6 +268,7 @@ export async function listActivePublicRtcRooms(): Promise<DbOnlineRoom[]> {
   return res.rows.map((raw) => {
     const row = raw as unknown as Record<string, unknown>;
     const statusRaw = String(row.status ?? 'lobby');
+    const teamSize = normalizeTeamSize(row.team_size ?? 4);
     return {
       code: String(row.room_code),
       hostUserId: String(row.host_user_id),
@@ -269,7 +281,8 @@ export async function listActivePublicRtcRooms(): Promise<DbOnlineRoom[]> {
       playerCount: Number(row.live_count ?? 1),
       alphaCount: Number(row.live_alpha ?? 1),
       bravoCount: Number(row.live_bravo ?? 0),
-      maxPlayers: Number(row.max_players ?? 12),
+      teamSize,
+      maxPlayers: Number(row.max_players ?? teamSize * 2),
     };
   });
 }
@@ -318,16 +331,24 @@ async function insertOrRefreshPlayerInRoom(
       args: [code],
     });
     const cRow = (countsRes.rows[0] ?? {}) as unknown as Record<string, unknown>;
+    const roomSizeRes = await db.execute({
+      sql: `SELECT team_size FROM online_rooms WHERE room_code = ? LIMIT 1`,
+      args: [code],
+    });
+    const perTeamCap = normalizeTeamSize(
+      roomSizeRes.rows.length > 0 ? (roomSizeRes.rows[0] as unknown as Record<string, unknown>).team_size : 4,
+    );
+
     const alphaCnt = Number(cRow.alpha_cnt ?? 0);
     const bravoCnt = Number(cRow.bravo_cnt ?? 0);
-    if (alphaCnt + bravoCnt >= MAX_PLAYERS_PER_TEAM * 2) {
-      throw new Error('Room is full (6v6 max).');
+    if (alphaCnt + bravoCnt >= perTeamCap * 2) {
+      throw new Error(`Room is full (${perTeamCap}v${perTeamCap} max).`);
     }
 
     let team: RtcTeam;
-    if (preferredTeam === 'alpha' && alphaCnt < MAX_PLAYERS_PER_TEAM) {
+    if (preferredTeam === 'alpha' && alphaCnt < perTeamCap) {
       team = 'alpha';
-    } else if (preferredTeam === 'bravo' && bravoCnt < MAX_PLAYERS_PER_TEAM) {
+    } else if (preferredTeam === 'bravo' && bravoCnt < perTeamCap) {
       team = 'bravo';
     } else {
       team = alphaCnt <= bravoCnt ? 'alpha' : 'bravo';
@@ -351,7 +372,7 @@ async function insertOrRefreshPlayerInRoom(
 
 export async function createRtcRoom(
   session: SessionPayload,
-  params: { mapId?: unknown; mode?: unknown; alphaName?: unknown; bravoName?: unknown },
+  params: { mapId?: unknown; mode?: unknown; alphaName?: unknown; bravoName?: unknown; teamSize?: unknown },
 ): Promise<RtcRoomState> {
   const db = await getDbOrThrow();
   await pruneStaleRoomsAndSignals(db);
@@ -360,6 +381,7 @@ export async function createRtcRoom(
   const mode = normalizeMode(params.mode);
   const alphaName = validateTeamName(params.alphaName, 'Alpha');
   const bravoName = validateTeamName(params.bravoName, 'Bravo');
+  const teamSize = normalizeTeamSize(params.teamSize, 4);
   const now = Date.now();
 
   let code = makeRoomCode();
@@ -376,9 +398,9 @@ export async function createRtcRoom(
     sql: `INSERT INTO online_rooms (
             room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
             status, alpha_score, bravo_score, started_at, match_recorded,
-            player_count, alpha_count, bravo_count, max_players, updated_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'lobby', 0, 0, 0, 0, 1, 1, 0, 12, ?, ?)`,
-    args: [code, session.userId, session.username, mapId, mode, alphaName, bravoName, now, now],
+            player_count, alpha_count, bravo_count, team_size, max_players, updated_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'lobby', 0, 0, 0, 0, 1, 1, 0, ?, ?, ?, ?)`,
+    args: [code, session.userId, session.username, mapId, mode, alphaName, bravoName, teamSize, teamSize * 2, now, now],
   });
 
   return insertOrRefreshPlayerInRoom(db, session, code, 'alpha');
@@ -404,24 +426,25 @@ export async function joinRtcRoom(session: SessionPayload, rawCode: unknown): Pr
 
 export async function quickMatchRtcRoom(
   session: SessionPayload,
-  params: { mapId?: unknown; mode?: unknown },
+  params: { mapId?: unknown; mode?: unknown; teamSize?: unknown },
 ): Promise<RtcRoomState> {
   const db = await getDbOrThrow();
   await pruneStaleRoomsAndSignals(db);
 
   const mapId = normalizeMapId(params.mapId);
   const mode = normalizeMode(params.mode);
+  const teamSize = normalizeTeamSize(params.teamSize, 4);
 
   const openRes = await db.execute({
-    sql: `SELECT r.room_code, r.map_id, r.mode, COUNT(p.user_id) AS cnt
+    sql: `SELECT r.room_code, r.map_id, r.mode, r.max_players, COUNT(p.user_id) AS cnt
           FROM online_rooms r
           JOIN online_room_players p ON p.room_code = r.room_code
           WHERE r.status != 'ended'
           GROUP BY r.room_code
-          HAVING cnt > 0 AND cnt < ?
+          HAVING cnt > 0 AND cnt < r.max_players
           ORDER BY (CASE WHEN r.map_id = ? AND r.mode = ? THEN 0 ELSE 1 END), cnt DESC, r.updated_at DESC
           LIMIT 1`,
-    args: [MAX_PLAYERS_PER_TEAM * 2, mapId, mode],
+    args: [mapId, mode],
   });
 
   if (openRes.rows.length > 0) {
@@ -429,7 +452,7 @@ export async function quickMatchRtcRoom(
     return insertOrRefreshPlayerInRoom(db, session, code);
   }
 
-  return createRtcRoom(session, { mapId, mode });
+  return createRtcRoom(session, { mapId, mode, teamSize });
 }
 
 export async function leaveRtcRoom(session: SessionPayload, rawCode?: unknown): Promise<void> {
@@ -456,13 +479,15 @@ export async function switchTeamRtcRoom(
   const db = await getDbOrThrow();
 
   const roomRes = await db.execute({
-    sql: `SELECT status FROM online_rooms WHERE room_code = ? LIMIT 1`,
+    sql: `SELECT status, team_size FROM online_rooms WHERE room_code = ? LIMIT 1`,
     args: [code],
   });
   if (roomRes.rows.length === 0) throw new Error('Room not found.');
-  if (String((roomRes.rows[0] as unknown as Record<string, unknown>).status) !== 'lobby') {
+  const rStateRow = roomRes.rows[0] as unknown as Record<string, unknown>;
+  if (String(rStateRow.status) !== 'lobby') {
     throw new Error('Teams can only be switched before match start.');
   }
+  const perTeamCap = normalizeTeamSize(rStateRow.team_size ?? 4);
 
   const selfRes = await db.execute({
     sql: `SELECT team FROM online_room_players WHERE room_code = ? AND user_id = ? LIMIT 1`,
@@ -481,7 +506,7 @@ export async function switchTeamRtcRoom(
       args: [target, code],
     });
     const targetCnt = Number(((countsRes.rows[0] ?? {}) as unknown as Record<string, unknown>).target_cnt ?? 0);
-    if (targetCnt >= MAX_PLAYERS_PER_TEAM) {
+    if (targetCnt >= perTeamCap) {
       throw new Error('Selected team is full.');
     }
     await db.execute({
@@ -498,14 +523,14 @@ export async function switchTeamRtcRoom(
 export async function configRtcRoom(
   session: SessionPayload,
   rawCode: unknown,
-  params: { mapId?: unknown; mode?: unknown; alphaName?: unknown; bravoName?: unknown },
+  params: { mapId?: unknown; mode?: unknown; alphaName?: unknown; bravoName?: unknown; teamSize?: unknown },
 ): Promise<RtcRoomState> {
   const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (!ROOM_CODE_RE.test(code)) throw new Error('Invalid room code.');
   const db = await getDbOrThrow();
 
   const roomRes = await db.execute({
-    sql: `SELECT host_user_id, map_id, mode, alpha_name, bravo_name, status FROM online_rooms WHERE room_code = ? LIMIT 1`,
+    sql: `SELECT host_user_id, map_id, mode, alpha_name, bravo_name, team_size, status FROM online_rooms WHERE room_code = ? LIMIT 1`,
     args: [code],
   });
   if (roomRes.rows.length === 0) throw new Error('Room not found.');
@@ -519,6 +544,10 @@ export async function configRtcRoom(
 
   const mapId = params.mapId !== undefined ? normalizeMapId(params.mapId) : normalizeMapId(row.map_id);
   const mode = params.mode !== undefined ? normalizeMode(params.mode) : normalizeMode(row.mode);
+  const teamSize =
+    params.teamSize !== undefined
+      ? normalizeTeamSize(params.teamSize, normalizeTeamSize(row.team_size ?? 4))
+      : normalizeTeamSize(row.team_size ?? 4);
   const alphaName =
     typeof params.alphaName === 'string'
       ? validateTeamName(params.alphaName, String(row.alpha_name ?? 'Alpha'))
@@ -530,9 +559,9 @@ export async function configRtcRoom(
 
   await db.execute({
     sql: `UPDATE online_rooms
-          SET map_id = ?, mode = ?, alpha_name = ?, bravo_name = ?, updated_at = ?
+          SET map_id = ?, mode = ?, alpha_name = ?, bravo_name = ?, team_size = ?, max_players = ?, updated_at = ?
           WHERE room_code = ?`,
-    args: [mapId, mode, alphaName, bravoName, Date.now(), code],
+    args: [mapId, mode, alphaName, bravoName, teamSize, teamSize * 2, Date.now(), code],
   });
 
   const state = await reconcileRoomRoster(db, code);

@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS online_rooms (
   player_count   INTEGER NOT NULL DEFAULT 1,
   alpha_count    INTEGER NOT NULL DEFAULT 1,
   bravo_count    INTEGER NOT NULL DEFAULT 0,
+  team_size      INTEGER NOT NULL DEFAULT 4,
   max_players    INTEGER NOT NULL DEFAULT 12,
   updated_at     INTEGER NOT NULL,
   created_at     INTEGER NOT NULL

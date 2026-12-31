@@ -87,24 +87,40 @@ interface CodSkeletonRig {
   pelvis: THREE.Bone | null;
   pelvisBindPos: THREE.Vector3;
   pelvisBindQuat: THREE.Quaternion;
+  pelvisPitchAxis: THREE.Vector3;
+  pelvisYawAxis: THREE.Vector3;
+  pelvisRollAxis: THREE.Vector3;
   spine1: THREE.Bone | null;
   spine1BindQuat: THREE.Quaternion;
+  spine1PitchAxis: THREE.Vector3;
+  spine1YawAxis: THREE.Vector3;
   spine2: THREE.Bone | null;
   spine2BindQuat: THREE.Quaternion;
+  spine2PitchAxis: THREE.Vector3;
+  spine2YawAxis: THREE.Vector3;
+  spine2RollAxis: THREE.Vector3;
   head: THREE.Bone | null;
   headBindQuat: THREE.Quaternion;
+  headPitchAxis: THREE.Vector3;
+  headYawAxis: THREE.Vector3;
   lThigh: THREE.Bone | null;
   lThighBindQuat: THREE.Quaternion;
+  lThighPitchAxis: THREE.Vector3;
   lCalf: THREE.Bone | null;
   lCalfBindQuat: THREE.Quaternion;
+  lCalfPitchAxis: THREE.Vector3;
   lFoot: THREE.Bone | null;
   lFootBindQuat: THREE.Quaternion;
+  lFootPitchAxis: THREE.Vector3;
   rThigh: THREE.Bone | null;
   rThighBindQuat: THREE.Quaternion;
+  rThighPitchAxis: THREE.Vector3;
   rCalf: THREE.Bone | null;
   rCalfBindQuat: THREE.Quaternion;
+  rCalfPitchAxis: THREE.Vector3;
   rFoot: THREE.Bone | null;
   rFootBindQuat: THREE.Quaternion;
+  rFootPitchAxis: THREE.Vector3;
   lUpperArm: THREE.Bone | null;
   lUpperReadyQuat: THREE.Quaternion;
   lUpperReloadQuat: THREE.Quaternion;
@@ -113,8 +129,11 @@ interface CodSkeletonRig {
   lForeReloadQuat: THREE.Quaternion;
   rUpperArm: THREE.Bone | null;
   rUpperReadyQuat: THREE.Quaternion;
+  rUpperPitchAxis: THREE.Vector3;
   rForearm: THREE.Bone | null;
   rForeReadyQuat: THREE.Quaternion;
+  thighLen: number;
+  shinLen: number;
   modelScale: number;
 }
 
@@ -296,9 +315,38 @@ let cachedSetPromise: Promise<TroopTemplateSet> | null = null;
 
 THREE.Cache.enabled = true;
 
+function measureSkinnedBounds(model: THREE.Object3D): THREE.Box3 {
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  let foundSkinned = false;
+
+  model.traverse((obj) => {
+    const skinned = obj as THREE.SkinnedMesh;
+    if (skinned.isSkinnedMesh && skinned.geometry?.attributes?.position) {
+      foundSkinned = true;
+      skinned.skeleton?.pose?.();
+      skinned.updateMatrixWorld(true);
+      const pos = skinned.geometry.attributes.position;
+      const step = pos.count > 6000 ? 2 : 1;
+      for (let i = 0; i < pos.count; i += step) {
+        v.fromBufferAttribute(pos, i);
+        skinned.applyBoneTransform(i, v);
+        v.applyMatrix4(skinned.matrixWorld);
+        box.expandByPoint(v);
+      }
+    }
+  });
+
+  if (!foundSkinned || box.isEmpty()) {
+    box.setFromObject(model);
+  }
+  return box;
+}
+
 export function loadTroopTemplate(
-  url = '/models/Troop.glb',
-  variant: TroopModelVariant = url.includes('cod_troop') ? 'cod' : 'classic',
+  url = '/models/cod_troop.glb',
+  variant: TroopModelVariant = 'cod',
 ): Promise<LoadedTroopTemplate> {
   const existing = cachedTemplatePromises.get(url);
   if (existing) {
@@ -325,8 +373,7 @@ export function loadTroopTemplate(
         }
       });
 
-      model.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(model);
+      const box = measureSkinnedBounds(model);
       const size = box.getSize(new THREE.Vector3());
       const minY = box.min.y;
       const scale = size.y > 0.001 ? TARGET_HEIGHT / size.y : 1;
@@ -363,11 +410,8 @@ export function loadTroopTemplate(
 export function loadMixedTroopTemplates(): Promise<TroopTemplateSet> {
   if (!cachedSetPromise) {
     cachedSetPromise = (async () => {
-      const [classic, cod] = await Promise.all([
-        loadTroopTemplate('/models/Troop.glb', 'classic'),
-        loadTroopTemplate('/models/cod_troop.glb', 'cod'),
-      ]);
-      return { classic, cod };
+      const cod = await loadTroopTemplate('/models/cod_troop.glb', 'cod');
+      return { classic: cod, cod };
     })();
   }
   return cachedSetPromise;
@@ -381,6 +425,17 @@ function findBone(root: THREE.Object3D, substring: string): THREE.Bone | null {
     }
   });
   return found;
+}
+
+function worldAxisToBoneLocal(
+  bone: THREE.Bone | null,
+  worldAxis: THREE.Vector3,
+  fallback: THREE.Vector3,
+): THREE.Vector3 {
+  if (!bone) return fallback.clone();
+  const qWorld = new THREE.Quaternion();
+  bone.getWorldQuaternion(qWorld);
+  return worldAxis.clone().applyQuaternion(qWorld.invert()).normalize();
 }
 
 function aimBoneLocalX(
@@ -412,6 +467,9 @@ function aimBoneLocalX(
 }
 
 function setupCodSkeletonRig(modelRoot: THREE.Object3D, modelScale: number): CodSkeletonRig {
+  // Ensure rest bind pose world matrices are fresh before computing exact local axes
+  modelRoot.updateMatrixWorld(true);
+
   const pelvis = findBone(modelRoot, 'Bip01_Pelvis');
   const spine1 = findBone(modelRoot, 'Bip01_Spine1');
   const spine2 = findBone(modelRoot, 'Bip01_Spine2');
@@ -431,16 +489,55 @@ function setupCodSkeletonRig(modelRoot: THREE.Object3D, modelScale: number): Cod
   const rForearm = findBone(modelRoot, 'Bip01_R_Forearm');
   const rHand = findBone(modelRoot, 'Bip01_R_Hand');
 
-  // Solve clean two-handed combat weapon-holding pose in modelContainer space
-  const rUpperReadyQuat = aimBoneLocalX(rUpperArm, rForearm, new THREE.Vector3(-0.26, 1.17, 0.08), modelRoot);
-  const rForeReadyQuat = aimBoneLocalX(rForearm, rHand, new THREE.Vector3(-0.12, 1.24, 0.24), modelRoot);
+  // Character space world axes (in identity modelRoot pose: +X Left, +Y Up, +Z Front)
+  const wPitch = new THREE.Vector3(1, 0, 0);
+  const wYaw = new THREE.Vector3(0, 1, 0);
+  const wRoll = new THREE.Vector3(0, 0, 1);
 
-  const lUpperReadyQuat = aimBoneLocalX(lUpperArm, lForearm, new THREE.Vector3(0.08, 1.16, 0.21), modelRoot);
-  const lForeReadyQuat = aimBoneLocalX(lForearm, lHand, new THREE.Vector3(-0.09, 1.27, 0.42), modelRoot);
+  const pelvisPitchAxis = worldAxisToBoneLocal(pelvis, wPitch, wPitch);
+  const pelvisYawAxis = worldAxisToBoneLocal(pelvis, wYaw, wYaw);
+  const pelvisRollAxis = worldAxisToBoneLocal(pelvis, wRoll, wRoll);
 
-  // Solve left-arm tactical reload pose (reach down to vest/belt mag pouch)
-  const lUpperReloadQuat = aimBoneLocalX(lUpperArm, lForearm, new THREE.Vector3(0.22, 1.09, 0.09), modelRoot);
-  const lForeReloadQuat = aimBoneLocalX(lForearm, lHand, new THREE.Vector3(0.04, 1.01, 0.22), modelRoot);
+  const spine1PitchAxis = worldAxisToBoneLocal(spine1, wPitch, wRoll);
+  const spine1YawAxis = worldAxisToBoneLocal(spine1, wYaw, wPitch);
+  const spine2PitchAxis = worldAxisToBoneLocal(spine2, wPitch, wRoll);
+  const spine2YawAxis = worldAxisToBoneLocal(spine2, wYaw, wPitch);
+  const spine2RollAxis = worldAxisToBoneLocal(spine2, wRoll, wYaw);
+  const headPitchAxis = worldAxisToBoneLocal(head, wPitch, wRoll);
+  const headYawAxis = worldAxisToBoneLocal(head, wYaw, wPitch);
+
+  const lThighPitchAxis = worldAxisToBoneLocal(lThigh, wPitch, wRoll);
+  const lCalfPitchAxis = worldAxisToBoneLocal(lCalf, wPitch, wRoll);
+  const lFootPitchAxis = worldAxisToBoneLocal(lFoot, wPitch, wRoll);
+  const rThighPitchAxis = worldAxisToBoneLocal(rThigh, wPitch, wRoll);
+  const rCalfPitchAxis = worldAxisToBoneLocal(rCalf, wPitch, wRoll);
+  const rFootPitchAxis = worldAxisToBoneLocal(rFoot, wPitch, wRoll);
+
+  // Measure actual thigh and shin vertical lengths in modelRoot meters for zero-float grounding
+  let thighLen = 0.43;
+  let shinLen = 0.44;
+  if (lThigh && lCalf && lFoot) {
+    const pHip = new THREE.Vector3();
+    const pKnee = new THREE.Vector3();
+    const pAnkle = new THREE.Vector3();
+    lThigh.getWorldPosition(pHip);
+    lCalf.getWorldPosition(pKnee);
+    lFoot.getWorldPosition(pAnkle);
+    thighLen = Math.max(0.25, Math.abs(pHip.y - pKnee.y));
+    shinLen = Math.max(0.25, Math.abs(pKnee.y - pAnkle.y));
+  }
+
+  // Solve clean right-handed tactical rifle grip in +Z forward modelContainer space
+  const rUpperReadyQuat = aimBoneLocalX(rUpperArm, rForearm, new THREE.Vector3(-0.24, 1.18, 0.08), modelRoot);
+  const rForeReadyQuat = aimBoneLocalX(rForearm, rHand, new THREE.Vector3(-0.085, 1.24, 0.22), modelRoot);
+  const rUpperPitchAxis = worldAxisToBoneLocal(rUpperArm, wPitch, wRoll);
+
+  const lUpperReadyQuat = aimBoneLocalX(lUpperArm, lForearm, new THREE.Vector3(0.08, 1.18, 0.22), modelRoot);
+  const lForeReadyQuat = aimBoneLocalX(lForearm, lHand, new THREE.Vector3(-0.055, 1.26, 0.42), modelRoot);
+
+  // Solve left-arm tactical reload pose (reach down to vest mag pouch cleanly)
+  const lUpperReloadQuat = aimBoneLocalX(lUpperArm, lForearm, new THREE.Vector3(0.18, 1.1, 0.11), modelRoot);
+  const lForeReloadQuat = aimBoneLocalX(lForearm, lHand, new THREE.Vector3(0.04, 1.02, 0.24), modelRoot);
 
   // Restore ready pose immediately
   if (lUpperArm) lUpperArm.quaternion.copy(lUpperReadyQuat);
@@ -451,24 +548,40 @@ function setupCodSkeletonRig(modelRoot: THREE.Object3D, modelScale: number): Cod
     pelvis,
     pelvisBindPos: pelvis ? pelvis.position.clone() : new THREE.Vector3(),
     pelvisBindQuat: pelvis ? pelvis.quaternion.clone() : new THREE.Quaternion(),
+    pelvisPitchAxis,
+    pelvisYawAxis,
+    pelvisRollAxis,
     spine1,
     spine1BindQuat: spine1 ? spine1.quaternion.clone() : new THREE.Quaternion(),
+    spine1PitchAxis,
+    spine1YawAxis,
     spine2,
     spine2BindQuat: spine2 ? spine2.quaternion.clone() : new THREE.Quaternion(),
+    spine2PitchAxis,
+    spine2YawAxis,
+    spine2RollAxis,
     head,
     headBindQuat: head ? head.quaternion.clone() : new THREE.Quaternion(),
+    headPitchAxis,
+    headYawAxis,
     lThigh,
     lThighBindQuat: lThigh ? lThigh.quaternion.clone() : new THREE.Quaternion(),
+    lThighPitchAxis,
     lCalf,
     lCalfBindQuat: lCalf ? lCalf.quaternion.clone() : new THREE.Quaternion(),
+    lCalfPitchAxis,
     lFoot,
     lFootBindQuat: lFoot ? lFoot.quaternion.clone() : new THREE.Quaternion(),
+    lFootPitchAxis,
     rThigh,
     rThighBindQuat: rThigh ? rThigh.quaternion.clone() : new THREE.Quaternion(),
+    rThighPitchAxis,
     rCalf,
     rCalfBindQuat: rCalf ? rCalf.quaternion.clone() : new THREE.Quaternion(),
+    rCalfPitchAxis,
     rFoot,
     rFootBindQuat: rFoot ? rFoot.quaternion.clone() : new THREE.Quaternion(),
+    rFootPitchAxis,
     lUpperArm,
     lUpperReadyQuat,
     lUpperReloadQuat,
@@ -477,8 +590,11 @@ function setupCodSkeletonRig(modelRoot: THREE.Object3D, modelScale: number): Cod
     lForeReloadQuat,
     rUpperArm,
     rUpperReadyQuat,
+    rUpperPitchAxis,
     rForearm,
     rForeReadyQuat,
+    thighLen,
+    shinLen,
     modelScale: modelScale || 0.024,
   };
 }
@@ -554,7 +670,7 @@ export function createTroopVisual(
   const weaponPivot = new THREE.Group();
   const baseWeaponPos =
     template.variant === 'cod'
-      ? new THREE.Vector3(-0.095, 1.275, 0.34)
+      ? new THREE.Vector3(-0.072, 1.275, 0.31)
       : new THREE.Vector3(0.14, 1.22, 0.34);
   weaponPivot.position.copy(baseWeaponPos);
   bodyPivot.add(weaponPivot);
@@ -696,9 +812,7 @@ export function createTroopVisual(
   // Reusable scratch quaternions/eulers for skeletal animation (zero per-frame allocations)
   const _qTmp = new THREE.Quaternion();
   const _qTmp2 = new THREE.Quaternion();
-  const _axisX = new THREE.Vector3(1, 0, 0);
-  const _axisY = new THREE.Vector3(0, 1, 0);
-  const _axisZ = new THREE.Vector3(0, 0, 1);
+  const _qTmp3 = new THREE.Quaternion();
 
   let reloadWeight = 0;
 
@@ -816,7 +930,7 @@ export function createTroopVisual(
       const clampedTurn = THREE.MathUtils.clamp(turnRate * 0.065, -0.16, 0.16);
       const clampedStrafe = THREE.MathUtils.clamp(strafeLean * 0.12, -0.14, 0.14);
       const hitFlinch = visual.flashHitTimer > 0 ? Math.min(1, visual.flashHitTimer / 0.12) : 0;
-      const crouchDrop = visual.crouchWeight * 0.31;
+      let verticalDrop = visual.crouchWeight * 0.28;
 
       const reloadWave = reloading ? Math.sin(THREE.MathUtils.clamp(reloadProgress, 0, 1) * Math.PI) : 0;
       const reloadArmBlend = reloading
@@ -829,69 +943,90 @@ export function createTroopVisual(
         : 0;
 
       if (codRig) {
-        // Real skeletal animation for cod_troop.glb (ValveBiped.Bip01)
+        // Biomechanically aligned skeletal animation in exact character axes (+Z front, +Y up, +X left)
         const phL = visual.stridePhase;
         const phR = visual.stridePhase + Math.PI;
-        const hipL = -(Math.sin(phL) * 0.52 + 0.08 * Math.sin(2 * phL)) * visual.walkWeight - visual.crouchWeight * 0.58;
-        const hipR = -(Math.sin(phR) * 0.52 + 0.08 * Math.sin(2 * phR)) * visual.walkWeight - visual.crouchWeight * 0.58;
-        const kneeL = Math.max(0, Math.sin(phL - 0.45)) * 0.82 * visual.walkWeight + visual.crouchWeight * 0.92;
-        const kneeR = Math.max(0, Math.sin(phR - 0.45)) * 0.82 * visual.walkWeight + visual.crouchWeight * 0.92;
-        const strideBob = (0.5 - 0.5 * Math.cos(2 * phL)) * 0.03 * visual.walkWeight;
+        const swingWalkL = (Math.sin(phL) * 0.44 + 0.07 * Math.sin(2 * phL)) * visual.walkWeight;
+        const swingWalkR = (Math.sin(phR) * 0.44 + 0.07 * Math.sin(2 * phR)) * visual.walkWeight;
 
+        // Positive hipAngle swings thigh forward (+Z); crouching pitches both thighs forward + bends knees
+        const hipL = swingWalkL * (1 - 0.35 * visual.crouchWeight) + visual.crouchWeight * 0.76;
+        const hipR = swingWalkR * (1 - 0.35 * visual.crouchWeight) + visual.crouchWeight * 0.46;
+        const kneeL = Math.max(0.04 * visual.walkWeight, Math.sin(phL - 0.48) * 0.68 * visual.walkWeight) + visual.crouchWeight * 1.38;
+        const kneeR = Math.max(0.04 * visual.walkWeight, Math.sin(phR - 0.48) * 0.68 * visual.walkWeight) + visual.crouchWeight * 1.32;
+
+        // Keep lowest boot planted at y = 0.00 across idle, walk, sprint, and crouch
+        const fullLegLen = codRig.thighLen + codRig.shinLen;
+        const dropL = codRig.thighLen * Math.cos(hipL) + codRig.shinLen * Math.cos(hipL - kneeL);
+        const dropR = codRig.thighLen * Math.cos(hipR) + codRig.shinLen * Math.cos(hipR - kneeR);
+        const stanceShortening = Math.max(0, fullLegLen - Math.max(dropL, dropR));
+        verticalDrop = stanceShortening;
+        modelContainer.position.y = -stanceShortening;
+
+        // Pelvis stays at bind position (no horizontal _rootJoint shift!), with subtle hip yaw + weight shift roll
         if (codRig.pelvis) {
-          codRig.pelvis.position.y =
-            codRig.pelvisBindPos.y + (strideBob - crouchDrop) / codRig.modelScale;
-          _qTmp.setFromAxisAngle(_axisZ, Math.sin(phL) * 0.04 * visual.walkWeight + clampedTurn * 0.35);
-          codRig.pelvis.quaternion.copy(codRig.pelvisBindQuat).multiply(_qTmp);
+          codRig.pelvis.position.copy(codRig.pelvisBindPos);
+          const hipYaw = Math.sin(phL) * 0.055 * visual.walkWeight - clampedTurn * 0.25;
+          const hipRoll = Math.sin(phL) * 0.025 * visual.walkWeight;
+          _qTmp.setFromAxisAngle(codRig.pelvisYawAxis, hipYaw);
+          _qTmp2.setFromAxisAngle(codRig.pelvisRollAxis, hipRoll);
+          codRig.pelvis.quaternion.copy(codRig.pelvisBindQuat).multiply(_qTmp).multiply(_qTmp2);
         }
 
-        // ValveBiped thigh/calf local Z aligns with character Left-Right axis
+        // Legs: around exact world +X pitch axis (-hip swings thigh +Z forward, +knee bends shin -Z back, +(hip-knee) keeps sole flat)
         if (codRig.lThigh) {
-          _qTmp.setFromAxisAngle(_axisZ, -hipL);
+          _qTmp.setFromAxisAngle(codRig.lThighPitchAxis, -hipL);
           codRig.lThigh.quaternion.copy(codRig.lThighBindQuat).multiply(_qTmp);
         }
         if (codRig.lCalf) {
-          _qTmp.setFromAxisAngle(_axisZ, kneeL);
+          _qTmp.setFromAxisAngle(codRig.lCalfPitchAxis, kneeL);
           codRig.lCalf.quaternion.copy(codRig.lCalfBindQuat).multiply(_qTmp);
         }
         if (codRig.lFoot) {
-          _qTmp.setFromAxisAngle(_axisZ, -hipL * 0.35 - kneeL * 0.35);
+          const footCompL = THREE.MathUtils.clamp(hipL - kneeL * 0.92, -0.5, 0.5);
+          _qTmp.setFromAxisAngle(codRig.lFootPitchAxis, footCompL);
           codRig.lFoot.quaternion.copy(codRig.lFootBindQuat).multiply(_qTmp);
         }
 
         if (codRig.rThigh) {
-          _qTmp.setFromAxisAngle(_axisZ, -hipR);
+          _qTmp.setFromAxisAngle(codRig.rThighPitchAxis, -hipR);
           codRig.rThigh.quaternion.copy(codRig.rThighBindQuat).multiply(_qTmp);
         }
         if (codRig.rCalf) {
-          _qTmp.setFromAxisAngle(_axisZ, kneeR);
+          _qTmp.setFromAxisAngle(codRig.rCalfPitchAxis, kneeR);
           codRig.rCalf.quaternion.copy(codRig.rCalfBindQuat).multiply(_qTmp);
         }
         if (codRig.rFoot) {
-          _qTmp.setFromAxisAngle(_axisZ, -hipR * 0.35 - kneeR * 0.35);
+          const footCompR = THREE.MathUtils.clamp(hipR - kneeR * 0.92, -0.5, 0.5);
+          _qTmp.setFromAxisAngle(codRig.rFootPitchAxis, footCompR);
           codRig.rFoot.quaternion.copy(codRig.rFootBindQuat).multiply(_qTmp);
         }
 
-        // Upper spine pitch (forward athletic run + crouch lean - recoil/flinch kickback) + slight yaw twist
+        // Upper spine: forward combat lean (+pitch) + counter-twist around vertical axis (+yaw)
+        const breath = Math.sin(elapsed * 2.1 + visual.deathTilt) * 0.012 * (1 - visual.walkWeight * 0.5);
         const torsoPitch =
-          visual.walkWeight * 0.14 +
-          visual.crouchWeight * 0.24 -
-          visual.recoilOffset * 0.14 -
-          hitFlinch * 0.24;
-        const torsoTwist = -Math.sin(phL) * 0.08 * visual.walkWeight + reloadWave * 0.16;
+          breath +
+          visual.walkWeight * 0.1 +
+          visual.crouchWeight * 0.16 -
+          visual.recoilOffset * 0.12 -
+          hitFlinch * 0.22;
+        const torsoTwist = -Math.sin(phL) * 0.065 * visual.walkWeight - reloadWave * 0.14;
         if (codRig.spine1) {
-          _qTmp.setFromAxisAngle(_axisZ, torsoPitch * 0.5);
-          _qTmp2.setFromAxisAngle(_axisY, torsoTwist * 0.5);
+          _qTmp.setFromAxisAngle(codRig.spine1PitchAxis, torsoPitch * 0.48);
+          _qTmp2.setFromAxisAngle(codRig.spine1YawAxis, torsoTwist * 0.48);
           codRig.spine1.quaternion.copy(codRig.spine1BindQuat).multiply(_qTmp).multiply(_qTmp2);
         }
         if (codRig.spine2) {
-          _qTmp.setFromAxisAngle(_axisZ, torsoPitch * 0.5 + (clampedStrafe * 0.3));
-          _qTmp2.setFromAxisAngle(_axisY, torsoTwist * 0.5 + reloadWave * 0.12);
-          codRig.spine2.quaternion.copy(codRig.spine2BindQuat).multiply(_qTmp).multiply(_qTmp2);
+          _qTmp.setFromAxisAngle(codRig.spine2PitchAxis, torsoPitch * 0.52);
+          _qTmp2.setFromAxisAngle(codRig.spine2YawAxis, torsoTwist * 0.52 - reloadWave * 0.1);
+          _qTmp3.setFromAxisAngle(codRig.spine2RollAxis, clampedStrafe * 0.25);
+          codRig.spine2.quaternion.copy(codRig.spine2BindQuat).multiply(_qTmp).multiply(_qTmp2).multiply(_qTmp3);
         }
         if (codRig.head) {
-          _qTmp.setFromAxisAngle(_axisZ, -torsoPitch * 0.55);
-          codRig.head.quaternion.copy(codRig.headBindQuat).multiply(_qTmp);
+          // Head compensates torso lean & twist so eyes stay locked straight ahead downrange
+          _qTmp.setFromAxisAngle(codRig.headPitchAxis, -torsoPitch * 0.65);
+          _qTmp2.setFromAxisAngle(codRig.headYawAxis, -torsoTwist * 0.55);
+          codRig.head.quaternion.copy(codRig.headBindQuat).multiply(_qTmp).multiply(_qTmp2);
         }
 
         // Left arm transitions cleanly from supporting rifle handguard -> vest mag pouch -> slap back on reload
@@ -904,7 +1039,7 @@ export function createTroopVisual(
         if (codRig.rUpperArm) {
           codRig.rUpperArm.quaternion.copy(codRig.rUpperReadyQuat);
           if (visual.recoilOffset > 0.01) {
-            _qTmp.setFromAxisAngle(_axisZ, -visual.recoilOffset * 0.12);
+            _qTmp.setFromAxisAngle(codRig.rUpperPitchAxis, -visual.recoilOffset * 0.14);
             codRig.rUpperArm.quaternion.multiply(_qTmp);
           }
         }
@@ -914,17 +1049,18 @@ export function createTroopVisual(
 
         bodyPivot.position.y = 0;
         bodyPivot.rotation.x = 0;
-        bodyPivot.rotation.z = -clampedTurn * 0.35 - clampedStrafe * 0.3;
+        bodyPivot.rotation.z = -clampedTurn * 0.24 - clampedStrafe * 0.22;
 
+        const torsoFwdShift = Math.sin(torsoPitch) * 0.34;
         weaponPivot.position.set(
-          baseWeaponPos.x + reloadWave * 0.035,
-          baseWeaponPos.y + strideBob - crouchDrop - reloadWave * 0.04 + slapPulse * 0.035,
-          baseWeaponPos.z - visual.recoilOffset * 0.055 + visual.walkWeight * 0.025,
+          baseWeaponPos.x + reloadWave * 0.03,
+          baseWeaponPos.y - verticalDrop - reloadWave * 0.045 + slapPulse * 0.03,
+          baseWeaponPos.z + torsoFwdShift - visual.recoilOffset * 0.06,
         );
         weaponPivot.rotation.set(
-          -visual.recoilOffset * 0.16 - reloadWave * 0.36 + slapPulse * 0.14,
-          reloadWave * 0.24,
-          reloadWave * 0.48,
+          -visual.recoilOffset * 0.16 - reloadWave * 0.34 + slapPulse * 0.14,
+          reloadWave * 0.22,
+          reloadWave * 0.44,
         );
       } else if (uniformsList.length > 0) {
         bodyPivot.position.y = 0;
@@ -944,7 +1080,7 @@ export function createTroopVisual(
         const strideBob = (0.5 - 0.5 * Math.cos(2 * visual.stridePhase)) * 0.026 * visual.walkWeight;
         weaponPivot.position.set(
           baseWeaponPos.x + clampedStrafe * 0.08,
-          baseWeaponPos.y + strideBob - crouchDrop - reloadWave * 0.06 + slapPulse * 0.03,
+          baseWeaponPos.y + strideBob - verticalDrop - reloadWave * 0.06 + slapPulse * 0.03,
           baseWeaponPos.z - visual.recoilOffset * 0.06 + visual.walkWeight * 0.04,
         );
         weaponPivot.rotation.set(
@@ -969,8 +1105,8 @@ export function createTroopVisual(
         );
       }
 
-      headHitbox.position.y = 1.62 - crouchDrop;
-      chevron.position.y = TARGET_HEIGHT + 0.34 - crouchDrop + Math.sin(elapsed * 3 + visual.stridePhase * 0.15) * 0.03;
+      headHitbox.position.y = 1.62 - verticalDrop;
+      chevron.position.y = TARGET_HEIGHT + 0.34 - verticalDrop + Math.sin(elapsed * 3 + visual.stridePhase * 0.15) * 0.03;
       coverIndicator.position.y = chevron.position.y;
     },
   };

@@ -342,6 +342,8 @@ export interface HudSnapshot {
   teamCount: number;
   teamsAlive: number;
   squads: SquadStatus[];
+  teamSize: number;
+  mapLoading: boolean;
 }
 
 export interface DifficultyConfig {
@@ -388,4 +390,8 @@ export const ARENA_HALF_W = 36;
 export const ARENA_HALF_L = 44;
 export const MATCH_TARGET_ROUNDS = 3;
 export const ROUND_DURATION_SECONDS = 150;
+export const MIN_TEAM_SIZE = 1;
+export const MAX_TEAM_SIZE = 6;
+export const DEFAULT_TEAM_SIZE = 4;
 export const SQUAD_SIZE = 6;
+

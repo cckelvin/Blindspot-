@@ -63,6 +63,7 @@ export interface NetRoomState {
   alphaScore: number;
   bravoScore: number;
   targetScore: number;
+  teamSize?: number;
   isPrivate: boolean;
   players: NetRoomPlayer[];
 }
@@ -78,6 +79,7 @@ export interface PublicRoomSummary {
   playerCount: number;
   alphaCount: number;
   bravoCount: number;
+  teamSize?: number;
   maxPlayers: number;
   hostUsername: string;
 }
@@ -490,6 +492,7 @@ export class StrikeSixNetClient {
         mode: payload.mode,
         alphaName: payload.alphaName,
         bravoName: payload.bravoName,
+        teamSize: payload.teamSize,
       })
         .then((res) => {
           this.applyRoomSnapshot(res.room);
@@ -610,7 +613,7 @@ export class StrikeSixNetClient {
       const team = selfPlayer.team;
       const x = ((Math.floor(Math.random() * 6) % 6) - 2.5) * 4.0;
       const z = team === 'alpha' ? 34 : -34;
-      const yaw = team === 'alpha' ? Math.PI : 0;
+      const yaw = team === 'alpha' ? 0 : Math.PI;
 
       selfPlayer.alive = true;
       selfPlayer.hp = 100;
@@ -697,6 +700,7 @@ export class StrikeSixNetClient {
         mode: payload.mode,
         alphaName: payload.alphaName,
         bravoName: payload.bravoName,
+        teamSize: payload.teamSize,
       });
       this.selfUserId = res.selfUserId;
       this.currentRoom = res.room;

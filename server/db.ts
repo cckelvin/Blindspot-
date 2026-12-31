@@ -165,6 +165,7 @@ const SCHEMA_STATEMENTS = [
     player_count   INTEGER NOT NULL DEFAULT 1,
     alpha_count    INTEGER NOT NULL DEFAULT 1,
     bravo_count    INTEGER NOT NULL DEFAULT 0,
+    team_size      INTEGER NOT NULL DEFAULT 4,
     max_players    INTEGER NOT NULL DEFAULT 12,
     updated_at     INTEGER NOT NULL,
     created_at     INTEGER NOT NULL
@@ -224,6 +225,7 @@ const MIGRATION_STATEMENTS = [
   `ALTER TABLE online_rooms ADD COLUMN bravo_score INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE online_rooms ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE online_rooms ADD COLUMN match_recorded INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE online_rooms ADD COLUMN team_size INTEGER NOT NULL DEFAULT 4`,
 ];
 
 export async function ensureDatabaseSchema(): Promise<boolean> {
@@ -380,6 +382,7 @@ export interface DbOnlineRoom {
   playerCount: number;
   alphaCount: number;
   bravoCount: number;
+  teamSize?: number;
   maxPlayers: number;
 }
 
@@ -388,12 +391,13 @@ export async function upsertOnlineRoom(room: DbOnlineRoom): Promise<void> {
   const client = getTursoClient();
   if (!ready || !client) return;
   const now = Date.now();
+  const teamSize = Math.max(1, Math.min(6, Math.round(room.teamSize ?? Math.max(1, Math.floor((room.maxPlayers || 8) / 2)))));
   try {
     await client.execute({
       sql: `INSERT INTO online_rooms (
               room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
-              status, player_count, alpha_count, bravo_count, max_players, updated_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              status, player_count, alpha_count, bravo_count, team_size, max_players, updated_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(room_code) DO UPDATE SET
               host_user_id = excluded.host_user_id,
               host_name    = excluded.host_name,
@@ -405,6 +409,7 @@ export async function upsertOnlineRoom(room: DbOnlineRoom): Promise<void> {
               player_count = excluded.player_count,
               alpha_count  = excluded.alpha_count,
               bravo_count  = excluded.bravo_count,
+              team_size    = excluded.team_size,
               max_players  = excluded.max_players,
               updated_at   = excluded.updated_at`,
       args: [
@@ -419,6 +424,7 @@ export async function upsertOnlineRoom(room: DbOnlineRoom): Promise<void> {
         room.playerCount,
         room.alphaCount,
         room.bravoCount,
+        teamSize,
         room.maxPlayers,
         now,
         now,
@@ -448,7 +454,7 @@ export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
   try {
     const res = await client.execute({
       sql: `SELECT room_code, host_user_id, host_name, map_id, mode, alpha_name, bravo_name,
-                   status, player_count, alpha_count, bravo_count, max_players
+                   status, player_count, alpha_count, bravo_count, team_size, max_players
             FROM online_rooms
             WHERE updated_at >= ?
             ORDER BY updated_at DESC
@@ -457,6 +463,7 @@ export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
     });
     return res.rows.map((r) => {
       const row = r as unknown as Record<string, unknown>;
+      const maxPlayers = Number(row.max_players ?? 8);
       return {
         code: String(row.room_code),
         hostUserId: String(row.host_user_id),
@@ -471,7 +478,8 @@ export async function listDbOnlineRooms(): Promise<DbOnlineRoom[]> {
         playerCount: Number(row.player_count ?? 1),
         alphaCount: Number(row.alpha_count ?? 1),
         bravoCount: Number(row.bravo_count ?? 0),
-        maxPlayers: Number(row.max_players ?? 12),
+        teamSize: Number(row.team_size ?? Math.max(1, Math.min(6, Math.floor(maxPlayers / 2)))),
+        maxPlayers,
       };
     });
   } catch {

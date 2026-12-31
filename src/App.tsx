@@ -19,13 +19,13 @@ import {
   type UserProfile,
 } from './game/net';
 import {
+  DEFAULT_TEAM_SIZE,
   DIFFICULTY_CONFIGS,
   MAP_CONFIGS,
   MAP_ORDER,
   MATCH_TARGET_ROUNDS,
   MODE_CONFIGS,
   MODE_ORDER,
-  SQUAD_SIZE,
   WEAPONS,
   WEAPON_ORDER,
   type Difficulty,
@@ -36,6 +36,22 @@ import {
 } from './game/types';
 
 const ORDER_SEQUENCE: SquadOrder[] = ['advance', 'hold', 'regroup'];
+const TEAM_SIZE_OPTIONS = [1, 2, 3, 4, 5, 6] as const;
+
+const MAP_STOCK_BACKDROPS: Record<MapId, { src: string; alt: string }> = {
+  highway: {
+    src: '/src/assets/images/map_highway_stock_1798736261902.jpg',
+    alt: 'NY Highway I-95 urban expressway stock backdrop',
+  },
+  harbor: {
+    src: '/src/assets/images/map_harbor_stock_1798736265918.jpg',
+    alt: 'Harbor Yard coastal dock stock backdrop',
+  },
+  arctic: {
+    src: '/src/assets/images/map_arctic_stock_1798736264282.jpg',
+    alt: 'Arctic Relay alpine station stock backdrop',
+  },
+};
 
 function formatTimer(seconds: number): string {
   const s = Math.max(0, Math.ceil(seconds));
@@ -49,6 +65,7 @@ export default function App() {
   const radarRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<StrikeSixEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
   const [damageFlashVisible, setDamageFlashVisible] = useState(false);
   const [touchControlsEnabled, setTouchControlsEnabled] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -177,6 +194,11 @@ export default function App() {
   }, [hud?.phase]);
 
   useEffect(() => {
+    const id = window.setTimeout(() => setShowSplash(false), 4000);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
     if (!hud || hud.damageSeq === 0) return;
     setDamageFlashVisible(true);
     const id = window.setTimeout(() => setDamageFlashVisible(false), 320);
@@ -194,6 +216,9 @@ export default function App() {
   const activeAmmo = hud ? hud.ammo[hud.weaponId] : { mag: 30, reserve: 150 };
   const activeMap = hud ? MAP_CONFIGS[hud.mapId] : MAP_CONFIGS.highway;
   const activeMode = hud ? MODE_CONFIGS[hud.mode] : MODE_CONFIGS.elimination;
+  const teamSize = hud?.teamSize ?? DEFAULT_TEAM_SIZE;
+  const showBackdrop = !hud || hud.phase === 'title' || hud.mapLoading;
+  const backdropAsset = MAP_STOCK_BACKDROPS[activeMap.id];
   const isScoped = !!(
     hud &&
     hud.phase === 'playing' &&
@@ -212,6 +237,89 @@ export default function App() {
     <div className="relative w-full h-full overflow-hidden overscroll-none touch-manipulation bg-[#151412] text-[#f5f2eb] select-none">
       {/* Isolated Full-Viewport WebGL Canvas Container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full cursor-crosshair" />
+
+      {/* Map Stock Image Backdrop (3D arena stays unloaded until match starts) */}
+      {showBackdrop && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[15] overflow-hidden bg-gradient-to-br from-[#1b1915] via-[#26231d] to-[#11100d]"
+          aria-hidden="true"
+        >
+          <img
+            src={backdropAsset.src}
+            alt={backdropAsset.alt}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center opacity-90"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 42%, rgba(16,14,12,0.18) 0%, rgba(16,14,12,0.72) 100%)',
+            }}
+          />
+          {hud?.mapLoading && (
+            <div className="absolute inset-0 flex items-center justify-center p-6">
+              <div className="w-full max-w-[320px] px-5 py-4 rounded border border-white/20 bg-[#12110e]/90 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-[#e5a93c]">
+                  <span>Deploying Arena</span>
+                  <span>{activeMap.shortLabel}</span>
+                </div>
+                <div className="font-display text-2xl font-bold text-[#f7f3ea] leading-none">
+                  {activeMap.label}
+                </div>
+                <div className="h-1 w-full bg-white/12 overflow-hidden rounded-xs">
+                  <div className="h-full w-2/3 bg-[#e5a93c] animate-pulse" />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4-Second Launch Splash Screen (Preloads troops, weapons & account while animating) */}
+      {showSplash && (
+        <div
+          className="fixed inset-0 z-40 flex flex-col items-center justify-between p-6 sm:p-10 bg-[#0d0c0a]/92"
+          style={{
+            paddingTop: 'max(1.75rem, env(safe-area-inset-top))',
+            paddingBottom: 'max(1.75rem, env(safe-area-inset-bottom))',
+          }}
+        >
+          <div className="w-full max-w-xl flex items-center justify-between text-[11px] font-mono uppercase tracking-[0.24em] text-[#bfb6a4]">
+            <span>Tactical Operations</span>
+            <span className="tabular-nums">4.0s</span>
+          </div>
+
+          <div className="flex flex-col items-center text-center max-w-2xl px-2">
+            <div className="splash-kicker-anim px-3 py-1 border border-[#e5a93c]/45 bg-[#e5a93c]/12 text-[11px] sm:text-xs font-mono font-semibold uppercase tracking-[0.45em] text-[#e5a93c]">
+              WARFARE
+            </div>
+            <h1 className="splash-title-anim mt-4 font-display text-6xl sm:text-7xl md:text-8xl font-bold uppercase tracking-tight leading-none text-[#f7f3ea]">
+              Blindspot Airing
+            </h1>
+            <div className="splash-rule-anim mt-4 w-36 h-[2px] bg-[#e5a93c]" />
+            <p className="splash-credit-anim mt-4 text-xs sm:text-sm font-mono uppercase tracking-[0.3em] text-[#d9d2c4]">
+              Produced by cckelvin
+            </p>
+          </div>
+
+          <div className="w-full max-w-md flex flex-col gap-2">
+            <div className="flex items-center justify-between text-[11px] font-mono text-[#cfc7b8]">
+              <span>
+                {hud?.modelLoaded
+                  ? 'Troops & weapons loaded · Ready'
+                  : 'Preloading troops & weapon rigs...'}
+              </span>
+              <span className="text-[#e5a93c] uppercase">
+                {hud?.modelLoaded ? 'Ready' : 'Loading'}
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-white/12 overflow-hidden rounded-xs">
+              <div className="splash-bar-anim h-full w-full bg-[#e5a93c]" />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* SR-25 High-Power Scope Overlay */}
       {isScoped && (
@@ -265,8 +373,8 @@ export default function App() {
               </h1>
               <p className="mt-1.5 text-xs sm:text-sm md:text-base text-[#e6dfd1]/85 tracking-wide">
                 {activeMap.id === 'highway'
-                  ? `12-Team Highway Warzone · ${activeMap.label}`
-                  : `6 vs 6 Squad Tactical FPS · ${activeMap.label}`}
+                  ? `12-Team Highway Warzone (${teamSize} per team) · ${activeMap.label}`
+                  : `${teamSize} vs ${teamSize} Squad Tactical FPS · ${activeMap.label}`}
               </p>
             </div>
 
@@ -298,13 +406,13 @@ export default function App() {
                   <>
                     <span>12 Teams</span>
                     <span aria-hidden="true">·</span>
-                    <span>48 Soldiers</span>
+                    <span>{12 * teamSize} Soldiers</span>
                   </>
                 ) : (
                   <>
-                    <span>Alpha: {SQUAD_SIZE}</span>
+                    <span>Alpha: {teamSize}</span>
                     <span aria-hidden="true">·</span>
-                    <span>Bravo: {SQUAD_SIZE}</span>
+                    <span>Bravo: {teamSize}</span>
                   </>
                 )}
                 <span aria-hidden="true">·</span>
@@ -361,43 +469,74 @@ export default function App() {
                 })}
               </div>
 
-              {/* Difficulty Segmented Control */}
-              <div
-                className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
-                role="group"
-                aria-label="Difficulty"
-              >
-                {(['standard', 'veteran', 'elite'] as Difficulty[]).map((diff) => {
-                  const active = (hud?.difficulty ?? 'standard') === diff;
-                  return (
-                    <button
-                      key={diff}
-                      type="button"
-                      onClick={() => engineRef.current?.setDifficulty(diff)}
-                      className={`px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active
-                          ? 'bg-white/90 text-[#171410] font-semibold'
-                          : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
-                      }`}
-                    >
-                      {DIFFICULTY_CONFIGS[diff].label}
-                    </button>
-                  );
-                })}
+              {/* Difficulty & Players Per Team Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
+                  role="group"
+                  aria-label="Difficulty"
+                >
+                  {(['standard', 'veteran', 'elite'] as Difficulty[]).map((diff) => {
+                    const active = (hud?.difficulty ?? 'standard') === diff;
+                    return (
+                      <button
+                        key={diff}
+                        type="button"
+                        onClick={() => engineRef.current?.setDifficulty(diff)}
+                        className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-white/90 text-[#171410] font-semibold'
+                            : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {DIFFICULTY_CONFIGS[diff].label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="pointer-events-auto inline-flex w-fit items-center gap-1 p-1 rounded-md bg-[#141310]/85 border border-white/15"
+                  role="group"
+                  aria-label="Players per team"
+                >
+                  <span className="px-1.5 text-[10px] font-mono uppercase text-[#bfb6a4]">Team</span>
+                  {TEAM_SIZE_OPTIONS.map((count) => {
+                    const active = teamSize === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => engineRef.current?.setTeamSize(count)}
+                        className={`w-7 py-1.5 text-xs font-mono tabular-nums rounded transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#e5a93c] text-[#171410] font-bold'
+                            : 'text-[#d9d2c4] hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {count}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
                 <button
                   type="button"
-                  disabled={!hud?.modelLoaded}
+                  disabled={!hud?.modelLoaded || hud?.mapLoading}
                   onClick={() => engineRef.current?.startMatch(hud?.difficulty ?? 'standard')}
                   className="pointer-events-auto px-6 sm:px-8 py-2.5 sm:py-3 rounded-md bg-[#e5a93c] text-[#171410] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#f0b94f] disabled:opacity-50 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {hud?.modelLoaded ? 'Play Match' : 'Loading Squads...'}
+                  {hud?.mapLoading
+                    ? 'Deploying Map...'
+                    : hud?.modelLoaded
+                      ? 'Play Match'
+                      : 'Loading Troops...'}
                 </button>
                 <button
                   type="button"
-                  disabled={!hud?.modelLoaded}
+                  disabled={!hud?.modelLoaded || hud?.mapLoading}
                   onClick={() => setOnlineOpen(true)}
                   className="pointer-events-auto px-4 sm:px-5 py-2.5 sm:py-3 rounded-md bg-[#38bdf8]/18 border border-[#38bdf8]/50 text-[#7dd3fc] font-display text-lg sm:text-xl font-bold tracking-wide hover:bg-[#38bdf8]/28 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -1054,6 +1193,7 @@ export default function App() {
         publicRooms={publicRooms}
         defaultMapId={hud?.mapId ?? 'highway'}
         defaultMode={hud?.mode ?? 'tdm'}
+        defaultTeamSize={teamSize}
         onAuthenticated={handleAuthenticated}
         onSignOut={handleSignOut}
         onRoomChange={setActiveRoom}

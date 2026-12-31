@@ -63,6 +63,8 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       : 'tdm';
     const alphaName = validateTeamName(body.alphaName, 'Alpha');
     const bravoName = validateTeamName(body.bravoName, 'Bravo');
+    const rawSize = typeof body.teamSize === 'number' ? body.teamSize : Number(body.teamSize ?? 4);
+    const teamSize = Number.isFinite(rawSize) ? Math.max(1, Math.min(6, Math.round(rawSize))) : 4;
     const code =
       typeof body.code === 'string' && /^[A-Z0-9]{4,8}$/i.test(body.code.trim())
         ? body.code.trim().toUpperCase()
@@ -80,7 +82,8 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       playerCount: 1,
       alphaCount: 1,
       bravoCount: 0,
-      maxPlayers: 12,
+      teamSize,
+      maxPlayers: teamSize * 2,
     };
     await upsertOnlineRoom(room);
     sendJson(res, 201, { room });

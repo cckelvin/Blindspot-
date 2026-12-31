@@ -65,6 +65,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
         mode: body.mode,
         alphaName: body.alphaName,
         bravoName: body.bravoName,
+        teamSize: body.teamSize,
       });
       sendJson(res, 201, { selfUserId: session.userId, room });
       return;
@@ -80,6 +81,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       const room = await quickMatchRtcRoom(session, {
         mapId: body.mapId,
         mode: body.mode,
+        teamSize: body.teamSize,
       });
       sendJson(res, 200, { selfUserId: session.userId, room });
       return;
@@ -103,6 +105,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
         mode: body.mode,
         alphaName: body.alphaName,
         bravoName: body.bravoName,
+        teamSize: body.teamSize,
       });
       sendJson(res, 200, { room });
       return;
