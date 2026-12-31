@@ -325,7 +325,6 @@ function measureSkinnedBounds(model: THREE.Object3D): THREE.Box3 {
     const skinned = obj as THREE.SkinnedMesh;
     if (skinned.isSkinnedMesh && skinned.geometry?.attributes?.position) {
       foundSkinned = true;
-      skinned.skeleton?.pose?.();
       skinned.updateMatrixWorld(true);
       const pos = skinned.geometry.attributes.position;
       const step = pos.count > 6000 ? 2 : 1;

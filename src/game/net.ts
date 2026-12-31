@@ -523,9 +523,9 @@ export class StrikeSixNetClient {
       if (now - this.lastMoveSendMs < 35) return;
       this.lastMoveSendMs = now;
 
-      const x = clampNum(payload.x, -45, 45, 0);
+      const x = clampNum(payload.x, -50, 50, 0);
       const y = clampNum(payload.y, -1, 8, 0);
-      const z = clampNum(payload.z, -52, 52, 0);
+      const z = clampNum(payload.z, -85, 85, 0);
       const yaw = clampNum(payload.yaw, -Math.PI * 4, Math.PI * 4, 0);
       const pitch = clampNum(payload.pitch, -1.5, 1.5, 0);
       const crouching = Boolean(payload.crouching);
@@ -570,12 +570,12 @@ export class StrikeSixNetClient {
         {
           rtcMsg: 'fire',
           weaponId,
-          ox: clampNum(payload.ox, -48, 48, 0),
+          ox: clampNum(payload.ox, -55, 55, 0),
           oy: clampNum(payload.oy, 0, 8, 1.5),
-          oz: clampNum(payload.oz, -55, 55, 0),
-          tx: clampNum(payload.tx, -120, 120, 0),
+          oz: clampNum(payload.oz, -88, 88, 0),
+          tx: clampNum(payload.tx, -150, 150, 0),
           ty: clampNum(payload.ty, -10, 40, 1.5),
-          tz: clampNum(payload.tz, -120, 120, 0),
+          tz: clampNum(payload.tz, -150, 150, 0),
         },
         false,
       );
