@@ -1042,7 +1042,7 @@ export function buildArena(
     ];
     playerSpawn = { x: 15.5, z: 67.5, yaw: 0 };
   } else if (mapId === 'refinery') {
-    // === MESA REFINERY: Multi-Part Canyon Petrochemical Yard, Helipad & Elevated Pipe Gantry ===
+    // === MESA REFINERY: Rich Canyon Petrochemical Compound, Flare Stacks, Catwalks & Cracking Vessels ===
     const refinerySteelMat = new THREE.MeshStandardMaterial({
       color: 0x6f767d,
       roughness: 0.38,
@@ -1061,8 +1061,53 @@ export function buildArena(
     const amberBeaconMat = new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xf59e0b,
-      emissiveIntensity: 0.65,
-      roughness: 0.3,
+      emissiveIntensity: 0.75,
+      roughness: 0.28,
+    });
+    const asphaltRoadMat = new THREE.MeshStandardMaterial({
+      color: 0x35312e,
+      roughness: 0.91,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    const hazardStripeMat = new THREE.MeshStandardMaterial({
+      color: 0xe5a93c,
+      roughness: 0.65,
+      metalness: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -3,
+    });
+    const shelterGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x203240,
+      emissive: 0x2b4b63,
+      emissiveIntensity: 0.42,
+      roughness: 0.2,
+      metalness: 0.68,
+    });
+    const drumBlueMat = new THREE.MeshStandardMaterial({
+      color: 0x2a5b8c,
+      roughness: 0.48,
+      metalness: 0.48,
+    });
+    const flareInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0a8,
+      transparent: true,
+      opacity: 0.94,
+    });
+    const flareOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff6a14,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const floodLampMat = new THREE.MeshStandardMaterial({
+      color: 0xfff2cc,
+      emissive: 0xffcf70,
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
     });
     const helipadTex = buildHelipadTexture(maxAniso);
     const helipadDeckMat = new THREE.MeshStandardMaterial({
@@ -1075,9 +1120,55 @@ export function buildArena(
       tankWhiteMat,
       rustPipeMat,
       amberBeaconMat,
+      asphaltRoadMat,
+      hazardStripeMat,
+      shelterGlassMat,
+      drumBlueMat,
+      flareInnerMat,
+      flareOuterMat,
+      floodLampMat,
       helipadTex,
       helipadDeckMat,
     );
+
+    // Asphalt service roads & hazard curbing framing the central yard
+    const roadEWGeo = new THREE.PlaneGeometry(54, 4.8);
+    const roadNSGeo = new THREE.PlaneGeometry(4.8, 60);
+    const stripeEWGeo = new THREE.PlaneGeometry(54, 0.28);
+    const stripeNSGeo = new THREE.PlaneGeometry(0.28, 60);
+    const padBorderGeo = new THREE.PlaneGeometry(14.8, 14.8);
+    disposables.push(roadEWGeo, roadNSGeo, stripeEWGeo, stripeNSGeo, padBorderGeo);
+
+    const heliApron = new THREE.Mesh(padBorderGeo, asphaltRoadMat);
+    heliApron.rotation.x = -Math.PI / 2;
+    heliApron.position.y = 0.028;
+    heliApron.receiveShadow = true;
+    group.add(heliApron);
+
+    for (const rz of [-28, 28]) {
+      const road = new THREE.Mesh(roadEWGeo, asphaltRoadMat);
+      road.rotation.x = -Math.PI / 2;
+      road.position.set(0, 0.03, rz);
+      road.receiveShadow = true;
+      group.add(road);
+
+      const stripe = new THREE.Mesh(stripeEWGeo, hazardStripeMat);
+      stripe.rotation.x = -Math.PI / 2;
+      stripe.position.set(0, 0.034, rz + (rz < 0 ? 2.25 : -2.25));
+      group.add(stripe);
+    }
+    for (const rx of [-24.5, 24.5]) {
+      const road = new THREE.Mesh(roadNSGeo, asphaltRoadMat);
+      road.rotation.x = -Math.PI / 2;
+      road.position.set(rx, 0.03, 0);
+      road.receiveShadow = true;
+      group.add(road);
+
+      const stripe = new THREE.Mesh(stripeNSGeo, hazardStripeMat);
+      stripe.rotation.x = -Math.PI / 2;
+      stripe.position.set(rx + (rx < 0 ? 2.25 : -2.25), 0.034, 0);
+      group.add(stripe);
+    }
 
     const addDistillationTower = (id: string, cx: number, cz: number) => {
       const tg = new THREE.Group();
@@ -1259,6 +1350,276 @@ export function buildArena(
       group.add(gg);
     };
 
+    const addCrackingVessel = (id: string, cx: number, cz: number) => {
+      const vg = new THREE.Group();
+      vg.position.set(cx, 0, cz);
+      const padGeo = new THREE.BoxGeometry(3.2, 0.25, 7.2);
+      const saddleGeo = new THREE.BoxGeometry(2.4, 1.15, 0.55);
+      const vesselGeo = new THREE.CylinderGeometry(1.12, 1.12, 6.2, 18);
+      vesselGeo.rotateX(Math.PI / 2);
+      const domeGeo = new THREE.SphereGeometry(1.12, 16, 10);
+      const stackGeo = new THREE.CylinderGeometry(0.26, 0.28, 1.3, 10);
+      const valveGeo = new THREE.TorusGeometry(0.28, 0.05, 6, 12);
+      disposables.push(padGeo, saddleGeo, vesselGeo, domeGeo, stackGeo, valveGeo);
+
+      const pad = new THREE.Mesh(padGeo, concreteHazardMat);
+      pad.position.y = 0.125;
+      pad.receiveShadow = true;
+      vg.add(pad);
+      raycastMeshes.push(pad);
+
+      for (const sz of [-2.0, 2.0]) {
+        const sad = new THREE.Mesh(saddleGeo, concreteMat);
+        sad.position.set(0, 0.82, sz);
+        sad.castShadow = true;
+        vg.add(sad);
+        raycastMeshes.push(sad);
+      }
+
+      const body = new THREE.Mesh(vesselGeo, tankWhiteMat);
+      body.position.y = 1.88;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      vg.add(body);
+      raycastMeshes.push(body);
+
+      for (const dz of [-3.1, 3.1]) {
+        const dome = new THREE.Mesh(domeGeo, rustPipeMat);
+        dome.scale.z = 0.55;
+        dome.position.set(0, 1.88, dz);
+        dome.castShadow = true;
+        vg.add(dome);
+        raycastMeshes.push(dome);
+      }
+
+      for (const sz of [-1.4, 1.4]) {
+        const stack = new THREE.Mesh(stackGeo, craneYellowMat);
+        stack.position.set(0, 3.15, sz);
+        vg.add(stack);
+      }
+      const wheel = new THREE.Mesh(valveGeo, drumRedMat);
+      wheel.position.set(1.22, 1.95, 0);
+      wheel.rotation.y = Math.PI / 2;
+      vg.add(wheel);
+
+      group.add(vg);
+      addBoxObstacle(id, cx, cz, 2.8, 3.2, 7.1, 'metal', true);
+    };
+
+    const addControlShelter = (id: string, cx: number, cz: number, trimMat: THREE.Material) => {
+      const cg = new THREE.Group();
+      cg.position.set(cx, 0, cz);
+      const baseGeo = new THREE.BoxGeometry(5.0, 0.25, 4.0);
+      const bodyGeo = new THREE.BoxGeometry(4.6, 2.8, 3.6);
+      const roofGeo = new THREE.BoxGeometry(5.1, 0.28, 4.1);
+      const winGeo = new THREE.BoxGeometry(3.2, 0.72, 3.66);
+      const doorGeo = new THREE.BoxGeometry(1.05, 2.05, 3.65);
+      const acGeo = new THREE.BoxGeometry(1.2, 0.58, 1.0);
+      const bollardGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.88, 8);
+      disposables.push(baseGeo, bodyGeo, roofGeo, winGeo, doorGeo, acGeo, bollardGeo);
+
+      const base = new THREE.Mesh(baseGeo, concreteHazardMat);
+      base.position.y = 0.125;
+      base.receiveShadow = true;
+      cg.add(base);
+
+      const body = new THREE.Mesh(bodyGeo, refinerySteelMat);
+      body.position.y = 1.65;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      cg.add(body);
+      raycastMeshes.push(body);
+
+      const roof = new THREE.Mesh(roofGeo, trimMat);
+      roof.position.y = 3.18;
+      roof.castShadow = true;
+      cg.add(roof);
+      raycastMeshes.push(roof);
+
+      const win = new THREE.Mesh(winGeo, shelterGlassMat);
+      win.position.set(0.35, 2.05, 0);
+      cg.add(win);
+
+      const door = new THREE.Mesh(doorGeo, steelFrameMat);
+      door.position.set(-1.35, 1.25, 0);
+      cg.add(door);
+
+      const ac = new THREE.Mesh(acGeo, tankWhiteMat);
+      ac.position.set(1.1, 3.6, 0);
+      cg.add(ac);
+
+      for (const bx of [-2.4, 2.4]) {
+        for (const bz of [-2.05, 2.05]) {
+          const bol = new THREE.Mesh(bollardGeo, craneYellowMat);
+          bol.position.set(bx, 0.44, bz);
+          cg.add(bol);
+        }
+      }
+
+      group.add(cg);
+      addBoxObstacle(id, cx, cz, 4.9, 3.3, 3.9, 'metal', true);
+    };
+
+    const addDrumCluster = (id: string, cx: number, cz: number) => {
+      const dg = new THREE.Group();
+      dg.position.set(cx, 0, cz);
+      const palletGeo = new THREE.BoxGeometry(2.3, 0.16, 1.9);
+      const drumGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.08, 12);
+      const bandGeo = new THREE.TorusGeometry(0.37, 0.028, 6, 14);
+      bandGeo.rotateX(Math.PI / 2);
+      disposables.push(palletGeo, drumGeo, bandGeo);
+
+      const pallet = new THREE.Mesh(palletGeo, woodCrateMat);
+      pallet.position.y = 0.08;
+      pallet.castShadow = true;
+      pallet.receiveShadow = true;
+      dg.add(pallet);
+      raycastMeshes.push(pallet);
+
+      const layout: [number, number, THREE.Material][] = [
+        [-0.62, -0.45, drumRedMat],
+        [0.18, -0.48, drumOliveMat],
+        [0.72, 0.25, drumBlueMat],
+        [-0.45, 0.44, craneYellowMat],
+        [0.24, 0.42, drumRedMat],
+      ];
+      for (const [dx, dz, mat] of layout) {
+        const drum = new THREE.Mesh(drumGeo, mat);
+        drum.position.set(dx, 0.7, dz);
+        drum.castShadow = true;
+        drum.receiveShadow = true;
+        dg.add(drum);
+        raycastMeshes.push(drum);
+
+        const band = new THREE.Mesh(bandGeo, steelFrameMat);
+        band.position.set(dx, 0.7, dz);
+        dg.add(band);
+      }
+
+      group.add(dg);
+      addBoxObstacle(id, cx, cz, 2.3, 1.32, 1.9, 'metal', false);
+    };
+
+    const addCatwalkSpan = (cx: number, z1: number, z2: number, height: number) => {
+      const length = Math.abs(z2 - z1);
+      const cz = (z1 + z2) * 0.5;
+      const cw = new THREE.Group();
+      cw.position.set(cx, height, cz);
+      const deckGeo = new THREE.BoxGeometry(2.1, 0.16, length);
+      const railGeo = new THREE.BoxGeometry(0.08, 0.08, length);
+      const postGeo = new THREE.BoxGeometry(0.08, 1.0, 0.08);
+      disposables.push(deckGeo, railGeo, postGeo);
+
+      const deck = new THREE.Mesh(deckGeo, steelFrameMat);
+      deck.castShadow = true;
+      cw.add(deck);
+      raycastMeshes.push(deck);
+
+      for (const rx of [-0.98, 0.98]) {
+        const topRail = new THREE.Mesh(railGeo, craneYellowMat);
+        topRail.position.set(rx, 0.96, 0);
+        cw.add(topRail);
+
+        const midRail = new THREE.Mesh(railGeo, craneYellowMat);
+        midRail.position.set(rx, 0.5, 0);
+        cw.add(midRail);
+
+        for (let z = -length * 0.45; z <= length * 0.46; z += 2.6) {
+          const post = new THREE.Mesh(postGeo, steelFrameMat);
+          post.position.set(rx, 0.5, z);
+          cw.add(post);
+        }
+      }
+      group.add(cw);
+    };
+
+    const addFlareStack = (cx: number, cz: number, phaseOffset: number) => {
+      const fg = new THREE.Group();
+      fg.position.set(cx, 0, cz);
+      const baseGeo = new THREE.BoxGeometry(3.4, 0.9, 3.4);
+      const stackGeo = new THREE.CylinderGeometry(0.36, 0.62, 22, 12);
+      const collarGeo = new THREE.CylinderGeometry(0.82, 0.42, 0.85, 12);
+      const outerFlameGeo = new THREE.ConeGeometry(1.15, 3.8, 10);
+      const innerFlameGeo = new THREE.ConeGeometry(0.62, 2.3, 10);
+      const legGeo = new THREE.CylinderGeometry(0.1, 0.14, 14, 6);
+      disposables.push(baseGeo, stackGeo, collarGeo, outerFlameGeo, innerFlameGeo, legGeo);
+
+      const base = new THREE.Mesh(baseGeo, concreteMat);
+      base.position.y = 0.45;
+      fg.add(base);
+
+      const pipe = new THREE.Mesh(stackGeo, steelFrameMat);
+      pipe.position.y = 11.4;
+      fg.add(pipe);
+
+      for (let k = 0; k < 3; k++) {
+        const a = (k * Math.PI * 2) / 3;
+        const brace = new THREE.Mesh(legGeo, rustPipeMat);
+        brace.position.set(Math.cos(a) * 0.95, 6.8, Math.sin(a) * 0.95);
+        brace.rotation.z = Math.cos(a) * 0.08;
+        brace.rotation.x = -Math.sin(a) * 0.08;
+        fg.add(brace);
+      }
+
+      const tip = new THREE.Mesh(collarGeo, refinerySteelMat);
+      tip.position.y = 22.7;
+      fg.add(tip);
+
+      const outerFlame = new THREE.Mesh(outerFlameGeo, flareOuterMat);
+      outerFlame.position.y = 24.8;
+      fg.add(outerFlame);
+
+      const innerFlame = new THREE.Mesh(innerFlameGeo, flareInnerMat);
+      innerFlame.position.y = 24.1;
+      fg.add(innerFlame);
+
+      const glow = new THREE.Mesh(innerFlameGeo, amberBeaconMat);
+      glow.scale.set(0.45, 0.35, 0.45);
+      glow.position.y = 23.3;
+      fg.add(glow);
+
+      (fg as unknown as { __phase?: number }).__phase = phaseOffset;
+      group.add(fg);
+
+      // Register dynamic flame animation in group.userData so arena.update animates it
+      if (!Array.isArray(group.userData.refineryFlares)) {
+        group.userData.refineryFlares = [];
+      }
+      group.userData.refineryFlares.push({ outerFlame, innerFlame, phase: phaseOffset });
+    };
+
+    const addFloodlightTower = (cx: number, cz: number, aimYaw: number) => {
+      const lg = new THREE.Group();
+      lg.position.set(cx, 0, cz);
+      lg.rotation.y = aimYaw;
+      const poleGeo = new THREE.CylinderGeometry(0.16, 0.24, 13.5, 8);
+      const barGeo = new THREE.BoxGeometry(2.6, 0.22, 0.22);
+      const housingGeo = new THREE.BoxGeometry(0.68, 0.42, 0.36);
+      const lensGeo = new THREE.BoxGeometry(0.58, 0.32, 0.06);
+      disposables.push(poleGeo, barGeo, housingGeo, lensGeo);
+
+      const pole = new THREE.Mesh(poleGeo, steelFrameMat);
+      pole.position.y = 6.75;
+      lg.add(pole);
+
+      const bar = new THREE.Mesh(barGeo, craneYellowMat);
+      bar.position.y = 13.5;
+      lg.add(bar);
+
+      for (const lx of [-0.85, 0, 0.85]) {
+        const box = new THREE.Mesh(housingGeo, steelFrameMat);
+        box.position.set(lx, 13.65, 0.18);
+        box.rotation.x = 0.42;
+        lg.add(box);
+
+        const lens = new THREE.Mesh(lensGeo, floodLampMat);
+        lens.position.set(lx, 13.56, 0.34);
+        lens.rotation.x = 0.42;
+        lg.add(lens);
+      }
+      group.add(lg);
+    };
+
     // Central raised Helipad (no center blockage so Domination zone & sightlines stay dynamic)
     const heliGroup = new THREE.Group();
     const heliDeckGeo = new THREE.BoxGeometry(11.6, 0.24, 11.6);
@@ -1285,13 +1646,20 @@ export function buildArena(
     }
     group.add(heliGroup);
 
-    // Architectural refinery landmarks & multi-lane cover
+    // Architectural refinery landmarks, catwalks, cracking vessels & multi-lane cover
     addDistillationTower('ref_tower_nw', -20, -15);
     addDistillationTower('ref_tower_se', 20, 15);
     addSphereStorageTank('ref_sphere_ne', 21, -18);
     addSphereStorageTank('ref_sphere_sw', -21, 18);
     addPipeGantry(-8.8, 38);
     addPipeGantry(8.8, 38);
+    addCatwalkSpan(-11.5, -8.8, 8.8, 5.75);
+    addCatwalkSpan(11.5, -8.8, 8.8, 5.75);
+
+    addCrackingVessel('ref_vessel_w', -21.5, -4.5);
+    addCrackingVessel('ref_vessel_e', 21.5, 4.5);
+    addControlShelter('ref_ctrl_nw', -29.5, -18, bravoTrimMat);
+    addControlShelter('ref_ctrl_se', 29.5, 18, alphaTrimMat);
 
     addTankerRailcar('ref_train_w', -29, 0, rustPipeMat);
     addContainer('ref_tank_e', 29, 0, 3.0, 10.5, 'red', true);
@@ -1313,8 +1681,17 @@ export function buildArena(
     addCrateCluster('ref_cr_sw', -9.5, 13, true);
     addCrateCluster('ref_cr_se', 9.5, 13, true);
 
+    addDrumCluster('ref_dr_nw', -15.2, -11.5);
+    addDrumCluster('ref_dr_ne', 15.2, -11.5);
+    addDrumCluster('ref_dr_sw', -15.2, 11.5);
+    addDrumCluster('ref_dr_se', 15.2, 11.5);
+
     addWatchtower(-30, -30, bravoTrimMat);
     addWatchtower(30, 30, alphaTrimMat);
+    addFlareStack(-32.5, -24, 0.0);
+    addFlareStack(32.5, 24, 2.1);
+    addFloodlightTower(-33.5, 21.5, Math.PI * 0.72);
+    addFloodlightTower(33.5, -21.5, -Math.PI * 0.28);
 
     addTeamPylon(-21, -38, bravoTrimMat);
     addTeamPylon(21, -38, bravoTrimMat);
@@ -1491,23 +1868,69 @@ export function buildArena(
     perimeterWall('bound_e', halfW + 1.2, 0, 2.2, halfL * 2 + 4);
   }
 
-  // Horizon landmarks: Glacial Peaks (Arctic) & Canyon Mesas (Refinery)
-  if (mapId === 'arctic' || mapId === 'refinery') {
+  // Horizon landmarks: Stepped Red-Rock Canyon Mesas (Refinery) & Glacial Peaks (Arctic)
+  if (mapId === 'refinery') {
+    const mesaGeo = new THREE.CylinderGeometry(0.68, 1.0, 1, 7);
+    const mesaCapMat = new THREE.MeshStandardMaterial({
+      color: 0x7b3e29,
+      roughness: 0.94,
+      metalness: 0.03,
+    });
+    disposables.push(mesaGeo, mesaCapMat);
+    const mesaCount = 46;
+    const baseInst = new THREE.InstancedMesh(mesaGeo, rockMat, mesaCount);
+    const capInst = new THREE.InstancedMesh(mesaGeo, mesaCapMat, mesaCount);
+    baseInst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    for (let i = 0; i < mesaCount; i++) {
+      const angle = (i / mesaCount) * Math.PI * 2 + Math.sin(i * 1.9) * 0.04;
+      const ring = 72 + (i % 4) * 14;
+      const rx = Math.cos(angle) * ring * 1.16;
+      const rz = Math.sin(angle) * ring * 1.24;
+      const sx = 14 + (i % 5) * 4.5;
+      const sy = 10 + ((i * 5) % 9) * 2.2;
+      const sz = 11 + ((i * 3) % 4) * 3.8;
+
+      dummy.position.set(rx, sy * 0.45 - 0.5, rz);
+      dummy.rotation.set(0, angle + i * 0.4, 0);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      baseInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(rx, sy * 0.92 + sy * 0.2, rz);
+      dummy.scale.set(sx * 0.64, sy * 0.42, sz * 0.64);
+      dummy.updateMatrix();
+      capInst.setMatrixAt(i, dummy.matrix);
+
+      const tint = 0.85 + ((i * 17) % 10) * 0.025;
+      color.setRGB(tint * 1.08, tint * 0.72, tint * 0.52);
+      baseInst.setColorAt(i, color);
+      capInst.setColorAt(i, color);
+    }
+    baseInst.instanceMatrix.needsUpdate = true;
+    capInst.instanceMatrix.needsUpdate = true;
+    if (baseInst.instanceColor) baseInst.instanceColor.needsUpdate = true;
+    if (capInst.instanceColor) capInst.instanceColor.needsUpdate = true;
+    baseInst.computeBoundingSphere();
+    capInst.computeBoundingSphere();
+    group.add(baseInst, capInst);
+  } else if (mapId === 'arctic') {
     const rockGeo = new THREE.DodecahedronGeometry(1, 1);
     disposables.push(rockGeo);
-    const cliffCount = mapId === 'refinery' ? 56 : 48;
+    const cliffCount = 48;
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, cliffCount);
     rockInst.receiveShadow = true;
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
     for (let i = 0; i < cliffCount; i++) {
       const angle = (i / cliffCount) * Math.PI * 2;
-      const ring = (mapId === 'refinery' ? 68 : 64) + (i % 4) * 14 + Math.sin(i * 3.1) * 7;
+      const ring = 64 + (i % 4) * 14 + Math.sin(i * 3.1) * 7;
       const rx = Math.cos(angle) * ring * 1.15;
       const rz = Math.sin(angle) * ring * 1.25;
-      const sx = (mapId === 'refinery' ? 11 : 8) + (i % 5) * 3.8;
-      const sy = (mapId === 'arctic' ? 8 : 7.5) + ((i * 7) % 9) * (mapId === 'arctic' ? 2.4 : 2.1);
-      const sz = (mapId === 'refinery' ? 9 : 7) + ((i * 3) % 5) * 3.4;
+      const sx = 8 + (i % 5) * 3.8;
+      const sy = 8 + ((i * 7) % 9) * 2.4;
+      const sz = 7 + ((i * 3) % 5) * 3.4;
       dummy.position.set(rx, sy * 0.36 - 1.2, rz);
       dummy.rotation.set(0, angle + i * 0.5, 0);
       dummy.scale.set(sx, sy, sz);
@@ -1515,8 +1938,7 @@ export function buildArena(
       rockInst.setMatrixAt(i, dummy.matrix);
 
       const tint = 0.85 + ((i * 19) % 10) * 0.028;
-      if (mapId === 'arctic') color.setRGB(tint * 0.92, tint * 0.97, tint);
-      else color.setRGB(tint * 1.06, tint * 0.72, tint * 0.54);
+      color.setRGB(tint * 0.92, tint * 0.97, tint);
       rockInst.setColorAt(i, color);
     }
     rockInst.instanceMatrix.needsUpdate = true;
@@ -1603,12 +2025,24 @@ export function buildArena(
       capFillMat.color.setHex(colorHex);
       capPoleMat.color.setHex(colorHex);
     },
-    update: (dt: number) => {
+    update: (dt: number, elapsed: number) => {
       if (radarDish) {
         radarDish.rotation.y += dt * 0.72;
       }
       if (capGroup.visible) {
         capRing.rotation.z += dt * 0.35;
+      }
+      const flares = group.userData.refineryFlares as
+        | Array<{ outerFlame: THREE.Mesh; innerFlame: THREE.Mesh; phase: number }>
+        | undefined;
+      if (flares) {
+        for (let i = 0; i < flares.length; i++) {
+          const fl = flares[i];
+          const t = elapsed * 11 + fl.phase;
+          const pulse = 0.85 + Math.sin(t) * 0.2 + Math.cos(t * 1.7) * 0.12;
+          fl.outerFlame.scale.set(0.92 + Math.sin(t * 1.3) * 0.1, pulse, 0.92 + Math.cos(t * 1.1) * 0.1);
+          fl.innerFlame.scale.set(1.0, 0.82 + Math.cos(t * 2.1) * 0.25, 1.0);
+        }
       }
     },
     dispose: () => {

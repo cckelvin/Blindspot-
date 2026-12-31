@@ -326,6 +326,7 @@ export interface HudSnapshot {
   reloading: boolean;
   reloadProgress: number;
   ads: boolean;
+  aimLocked: boolean;
   sprinting: boolean;
   crouching: boolean;
   crosshairSpread: number;

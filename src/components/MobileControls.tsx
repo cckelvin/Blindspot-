@@ -290,11 +290,11 @@ export function MobileControls({
         </div>
       </div>
 
-      {/* Bottom-Right: Grenade, Medkit, Jump, Reload, Aim & Larger Primary Shoot Cluster */}
+      {/* Bottom-Right: Grenade, Medkit, Larger Shoot Shifted Left, Aim, Jump & Reload */}
       <div
         className="pointer-events-auto absolute z-20 flex flex-col items-end gap-2"
         style={{
-          right: 'max(0.6rem, env(safe-area-inset-right))',
+          right: 'max(0.75rem, env(safe-area-inset-right))',
           bottom: 'calc(3.4rem + env(safe-area-inset-bottom))',
         }}
       >
@@ -343,10 +343,31 @@ export function MobileControls({
           </button>
         </div>
 
-        {/* Combat Actions: Reload, Aim, Jump & Larger Main Shoot */}
+        {/* Combat Actions: Enlarged Shoot positioned further left + Aim/Jump/Reload */}
         <div className="flex items-end gap-2">
+          <button
+            type="button"
+            onPointerDown={onShootDown}
+            onPointerMove={onShootMove}
+            onPointerUp={onShootUp}
+            onPointerCancel={onShootUp}
+            onLostPointerCapture={onShootUp}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`w-[96px] h-[96px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
+              shooting
+                ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
+                : 'bg-[#b91c1c]/88 border-[#f87171] text-[#fff5f5]'
+            }`}
+            aria-label="Shoot weapon"
+          >
+            <Crosshair className="w-8 h-8" />
+            <span className="font-display text-xs font-bold tracking-wider uppercase leading-none">
+              Shoot
+            </span>
+          </button>
+
           <div className="flex flex-col items-end gap-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onPointerDown={(e) => {
@@ -354,7 +375,7 @@ export function MobileControls({
                   e.stopPropagation();
                   engine?.setTouchAds(!adsActive);
                 }}
-                className={`h-8 px-2.5 rounded-md border text-[11px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`h-8 px-2 rounded-md border text-[11px] font-mono font-semibold touch-none cursor-pointer whitespace-nowrap shrink-0 ${
                   adsActive
                     ? 'bg-[#e5a93c] text-[#171410] border-[#f0c869]'
                     : 'bg-[#12110e]/82 text-[#f5f2eb] border-white/25'
@@ -369,7 +390,7 @@ export function MobileControls({
                   e.stopPropagation();
                   engine?.triggerTouchJump();
                 }}
-                className="h-8 px-2.5 rounded-md border border-white/25 bg-[#12110e]/82 text-[11px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap shrink-0"
+                className="h-8 px-2 rounded-md border border-white/25 bg-[#12110e]/82 text-[11px] font-mono font-semibold text-[#f5f2eb] active:bg-white/25 touch-none cursor-pointer whitespace-nowrap shrink-0"
               >
                 Jump
               </button>
@@ -387,27 +408,6 @@ export function MobileControls({
               <RotateCw className="w-4 h-4" />
             </button>
           </div>
-
-          <button
-            type="button"
-            onPointerDown={onShootDown}
-            onPointerMove={onShootMove}
-            onPointerUp={onShootUp}
-            onPointerCancel={onShootUp}
-            onLostPointerCapture={onShootUp}
-            onContextMenu={(e) => e.preventDefault()}
-            className={`w-[82px] h-[82px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
-              shooting
-                ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
-                : 'bg-[#b91c1c]/88 border-[#f87171] text-[#fff5f5]'
-            }`}
-            aria-label="Shoot weapon"
-          >
-            <Crosshair className="w-7 h-7" />
-            <span className="font-display text-[11px] font-bold tracking-wider uppercase leading-none">
-              Shoot
-            </span>
-          </button>
         </div>
       </div>
     </div>

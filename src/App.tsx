@@ -112,18 +112,30 @@ function buildRefineryBackdropDataUrl(): string {
     ctx.fill();
   }
 
-  // Overhead pipe gantry silhouette
+  // Overhead pipe gantry & catwalk rails
   ctx.fillStyle = '#1b1d21';
   ctx.fillRect(140, 310, 980, 16);
   ctx.fillRect(160, 332, 940, 10);
+  ctx.fillStyle = '#e5a93c';
+  ctx.fillRect(140, 302, 980, 4);
 
-  // Flare flame tip
-  const flare = ctx.createRadialGradient(247, 152, 4, 247, 152, 42);
-  flare.addColorStop(0, 'rgba(255, 238, 160, 0.95)');
-  flare.addColorStop(0.5, 'rgba(249, 115, 22, 0.6)');
-  flare.addColorStop(1, 'rgba(249, 115, 22, 0)');
-  ctx.fillStyle = flare;
-  ctx.fillRect(195, 100, 104, 104);
+  // Horizontal cracking vessel & safety drums silhouette
+  ctx.fillStyle = '#2d323a';
+  ctx.fillRect(340, 412, 160, 44);
+  ctx.beginPath();
+  ctx.arc(340, 434, 22, 0, Math.PI * 2);
+  ctx.arc(500, 434, 22, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Twin flare stack flame plumes
+  for (const fx of [247, 815]) {
+    const flare = ctx.createRadialGradient(fx, 152, 4, fx, 152, 44);
+    flare.addColorStop(0, 'rgba(255, 240, 165, 0.96)');
+    flare.addColorStop(0.5, 'rgba(249, 115, 22, 0.62)');
+    flare.addColorStop(1, 'rgba(249, 115, 22, 0)');
+    ctx.fillStyle = flare;
+    ctx.fillRect(fx - 52, 100, 104, 104);
+  }
 
   return c.toDataURL('image/jpeg', 0.9);
 }
@@ -895,27 +907,41 @@ export default function App() {
             </div>
           </div>
 
-          {/* Center Dynamic Crosshair & Hitmarker */}
+          {/* Center Dynamic Crosshair & Red Dot Lock-On */}
           {hud.playerAlive && !isScoped && (
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
               <div className="relative w-0 h-0">
                 <span
-                  className="absolute w-2.5 h-[2px] bg-[#f7f3ea]/90 shadow"
+                  className={`absolute w-2.5 h-[2px] shadow transition-colors ${
+                    hud.aimLocked ? 'bg-[#f87171]' : 'bg-[#f7f3ea]/90'
+                  }`}
                   style={{ right: `${hud.crosshairSpread}px`, top: '-1px' }}
                 />
                 <span
-                  className="absolute w-2.5 h-[2px] bg-[#f7f3ea]/90 shadow"
+                  className={`absolute w-2.5 h-[2px] shadow transition-colors ${
+                    hud.aimLocked ? 'bg-[#f87171]' : 'bg-[#f7f3ea]/90'
+                  }`}
                   style={{ left: `${hud.crosshairSpread}px`, top: '-1px' }}
                 />
                 <span
-                  className="absolute h-2.5 w-[2px] bg-[#f7f3ea]/90 shadow"
+                  className={`absolute h-2.5 w-[2px] shadow transition-colors ${
+                    hud.aimLocked ? 'bg-[#f87171]' : 'bg-[#f7f3ea]/90'
+                  }`}
                   style={{ bottom: `${hud.crosshairSpread}px`, left: '-1px' }}
                 />
                 <span
-                  className="absolute h-2.5 w-[2px] bg-[#f7f3ea]/90 shadow"
+                  className={`absolute h-2.5 w-[2px] shadow transition-colors ${
+                    hud.aimLocked ? 'bg-[#f87171]' : 'bg-[#f7f3ea]/90'
+                  }`}
                   style={{ top: `${hud.crosshairSpread}px`, left: '-1px' }}
                 />
-                <span className="absolute w-[3px] h-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#e5a93c]" />
+                <span
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-75 ${
+                    hud.aimLocked
+                      ? 'w-[7px] h-[7px] bg-[#ef4444] ring-2 ring-[#ef4444]/45'
+                      : 'w-[4px] h-[4px] bg-[#ef4444]/90'
+                  }`}
+                />
               </div>
             </div>
           )}

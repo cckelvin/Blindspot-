@@ -115,8 +115,42 @@ interface ParticleEffect {
 
 interface ActiveGrenade {
   group: THREE.Group;
+  ledMesh: THREE.Mesh;
   vel: THREE.Vector3;
   fuse: number;
+  smokeAccum: number;
+}
+
+interface ExplosionSmokePuff {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  dirX: number;
+  dirZ: number;
+  rise: number;
+  delay: number;
+  baseScale: number;
+}
+
+interface ExplosionSpark {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+}
+
+interface ExplosionEffect {
+  group: THREE.Group;
+  flashLight: THREE.PointLight;
+  innerCore: THREE.Mesh;
+  innerCoreMat: THREE.MeshBasicMaterial;
+  fireball: THREE.Mesh;
+  fireballMat: THREE.MeshBasicMaterial;
+  shockwave: THREE.Mesh;
+  shockwaveMat: THREE.MeshBasicMaterial;
+  smokePuffs: ExplosionSmokePuff[];
+  sparks: ExplosionSpark[];
+  age: number;
+  duration: number;
+  active: boolean;
 }
 
 const PLAYER_EYE_STAND = 1.66;
@@ -286,11 +320,17 @@ export class StrikeSixEngine {
   private tracers: TracerEffect[] = [];
   private particles: ParticleEffect[] = [];
   private activeGrenades: ActiveGrenade[] = [];
+  private explosions: ExplosionEffect[] = [];
   private tracerGeo = new THREE.CylinderGeometry(0.016, 0.016, 1, 5);
   private particleGeo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
   private grenadeBodyGeo = new THREE.SphereGeometry(0.11, 10, 8);
   private grenadeCapGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.06, 8);
+  private grenadeLedGeo = new THREE.SphereGeometry(0.032, 6, 5);
   private grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3b4d38, roughness: 0.55, metalness: 0.45 });
+  private grenadeLedMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+  private expSphereGeo = new THREE.SphereGeometry(1, 16, 12);
+  private expRingGeo = new THREE.RingGeometry(0.62, 1.0, 32);
+  private expSparkGeo = new THREE.BoxGeometry(0.06, 0.06, 0.48);
 
   // Game State
   private phase: GamePhase = 'title';
@@ -365,6 +405,12 @@ export class StrikeSixEngine {
   private touchCrouch = false;
   private touchJumpQueued = false;
   private invertY = false;
+
+  // Sticky Target Lock-On & Camera Blast Shake
+  private lockedTarget: { kind: 'npc' | 'remote'; id: string; prevX: number; prevZ: number; prevLatVel: number } | null = null;
+  private manualAimImpulse = 0;
+  private aimLocked = false;
+  private cameraShake = 0;
 
   // Squad Formation Anchors (each 6-unit squad advances together in tactical formation)
   private squadAnchors: Record<Team, THREE.Vector3> = {
@@ -757,6 +803,10 @@ export class StrikeSixEngine {
     this.touchJumpQueued = false;
     this.recoilKickPitch = 0;
     this.recoilKickYaw = 0;
+    this.lockedTarget = null;
+    this.aimLocked = false;
+    this.manualAimImpulse = 0;
+    this.cameraShake = 0;
     this.playerRespawnTimer = 0;
     this.weaponRig.setActiveWeapon(this.weaponId);
   }
@@ -775,7 +825,7 @@ export class StrikeSixEngine {
       this.tracers.push({ mesh, mat, life: 0, maxLife: 0.14 });
     }
 
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < 120; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xd8c3a5,
         transparent: true,
@@ -786,6 +836,99 @@ export class StrikeSixEngine {
       mesh.visible = false;
       this.scene.add(mesh);
       this.particles.push({ mesh, mat, vel: new THREE.Vector3(), life: 0, maxLife: 0.45, gravity: 9.8 });
+    }
+
+    for (let i = 0; i < 5; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const flashLight = new THREE.PointLight(0xff9b3d, 0, 26, 1.8);
+      flashLight.position.y = 0.7;
+      group.add(flashLight);
+
+      const innerCoreMat = new THREE.MeshBasicMaterial({
+        color: 0xfff6d6,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const innerCore = new THREE.Mesh(this.expSphereGeo, innerCoreMat);
+      innerCore.position.y = 0.45;
+      group.add(innerCore);
+
+      const fireballMat = new THREE.MeshBasicMaterial({
+        color: 0xff7b1c,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const fireball = new THREE.Mesh(this.expSphereGeo, fireballMat);
+      fireball.position.y = 0.55;
+      group.add(fireball);
+
+      const shockwaveMat = new THREE.MeshBasicMaterial({
+        color: 0xffcc70,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const shockwave = new THREE.Mesh(this.expRingGeo, shockwaveMat);
+      shockwave.rotation.x = -Math.PI / 2;
+      shockwave.position.y = 0.08;
+      group.add(shockwave);
+
+      const smokePuffs: ExplosionSmokePuff[] = [];
+      for (let s = 0; s < 6; s++) {
+        const ang = (s / 6) * Math.PI * 2 + (s % 2) * 0.35;
+        const smMat = new THREE.MeshBasicMaterial({
+          color: s % 2 === 0 ? 0x2f2d2a : 0x4b4640,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        });
+        const smMesh = new THREE.Mesh(this.expSphereGeo, smMat);
+        group.add(smMesh);
+        smokePuffs.push({
+          mesh: smMesh,
+          mat: smMat,
+          dirX: Math.cos(ang) * (0.45 + (s % 3) * 0.3),
+          dirZ: Math.sin(ang) * (0.45 + (s % 3) * 0.3),
+          rise: 2.8 + (s % 3) * 1.15,
+          delay: s * 0.025,
+          baseScale: 1.05 + (s % 2) * 0.45,
+        });
+      }
+
+      const sparks: ExplosionSpark[] = [];
+      for (let k = 0; k < 12; k++) {
+        const spMat = new THREE.MeshBasicMaterial({
+          color: k % 2 === 0 ? 0xffe07d : 0xff7a1a,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        });
+        const spMesh = new THREE.Mesh(this.expSparkGeo, spMat);
+        group.add(spMesh);
+        sparks.push({ mesh: spMesh, mat: spMat, vel: new THREE.Vector3() });
+      }
+
+      this.scene.add(group);
+      this.explosions.push({
+        group,
+        flashLight,
+        innerCore,
+        innerCoreMat,
+        fireball,
+        fireballMat,
+        shockwave,
+        shockwaveMat,
+        smokePuffs,
+        sparks,
+        age: 0,
+        duration: 1.45,
+        active: false,
+      });
     }
   }
 
@@ -1251,6 +1394,9 @@ export class StrikeSixEngine {
     this.touchAds = false;
     this.touchCrouch = false;
     this.ads = false;
+    this.lockedTarget = null;
+    this.aimLocked = false;
+    this.cameraShake = 0;
     this.keys.clear();
     this.weaponRig.root.visible = false;
     if (document.pointerLockElement === this.renderer.domElement) {
@@ -1340,6 +1486,7 @@ export class StrikeSixEngine {
       -1.32,
       1.32,
     );
+    this.manualAimImpulse = Math.min(1.5, this.manualAimImpulse + Math.hypot(dx, dy) * 0.011);
     this.weaponRig.addLookSway(dx * 0.9, dy * 0.9 * ySign);
   }
 
@@ -1383,7 +1530,9 @@ export class StrikeSixEngine {
     const body = new THREE.Mesh(this.grenadeBodyGeo, this.grenadeMat);
     const cap = new THREE.Mesh(this.grenadeCapGeo, this.grenadeMat);
     cap.position.y = 0.11;
-    group.add(body, cap);
+    const ledMesh = new THREE.Mesh(this.grenadeLedGeo, this.grenadeLedMat);
+    ledMesh.position.set(0.055, 0.125, 0);
+    group.add(body, cap, ledMesh);
 
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const spawnPos = this.camera.position.clone().addScaledVector(dir, 0.75);
@@ -1393,7 +1542,7 @@ export class StrikeSixEngine {
 
     const vel = dir.multiplyScalar(17.5);
     vel.y += 4.2;
-    this.activeGrenades.push({ group, vel, fuse: 1.55 });
+    this.activeGrenades.push({ group, ledMesh, vel, fuse: 1.55, smokeAccum: 0 });
     this.emitHud(true);
   }
 
@@ -1487,6 +1636,7 @@ export class StrikeSixEngine {
         -1.32,
         1.32,
       );
+      this.manualAimImpulse = Math.min(1.5, this.manualAimImpulse + Math.hypot(e.movementX, e.movementY) * 0.0085);
       this.weaponRig.addLookSway(e.movementX, e.movementY * ySign);
     } else if (this.dragLooking) {
       const dx = e.clientX - this.lastDragX;
@@ -1495,6 +1645,7 @@ export class StrikeSixEngine {
       this.lastDragY = e.clientY;
       this.playerYaw -= dx * sens * 1.4;
       this.playerPitch = THREE.MathUtils.clamp(this.playerPitch - dy * sens * 1.4 * ySign, -1.32, 1.32);
+      this.manualAimImpulse = Math.min(1.5, this.manualAimImpulse + Math.hypot(dx, dy) * 0.01);
       this.weaponRig.addLookSway(dx * 1.2, dy * 1.2 * ySign);
     }
   };
@@ -2772,17 +2923,28 @@ export class StrikeSixEngine {
     this.recoilKickPitch = THREE.MathUtils.damp(this.recoilKickPitch, 0, 12, dt);
     this.recoilKickYaw = THREE.MathUtils.damp(this.recoilKickYaw, 0, 12, dt);
 
-    // Update camera transform
+    // Update camera eye height
     const eyeHeight = crouching ? PLAYER_EYE_CROUCH : PLAYER_EYE_STAND;
-    this.camera.position.set(
-      this.playerPos.x,
-      THREE.MathUtils.damp(this.camera.position.y, this.playerPos.y + eyeHeight, 15, dt),
-      this.playerPos.z,
-    );
+    const eyeY = THREE.MathUtils.damp(this.camera.position.y, this.playerPos.y + eyeHeight, 15, dt);
+    this.camera.position.set(this.playerPos.x, eyeY, this.playerPos.z);
+
+    // Sticky target lock-on (catches when red dot passes near visible enemy; enemy can wiggle away or break LOS)
+    this.updateAimLock(dt, this.playerPos.x, eyeY, this.playerPos.z);
+
+    // Decay explosion camera shake and apply subtle blast tremor
+    this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 10, dt);
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    if (this.cameraShake > 0.002) {
+      shakePitch = Math.sin(this.elapsed * 47) * this.cameraShake * 0.22;
+      shakeYaw = Math.cos(this.elapsed * 53) * this.cameraShake * 0.18;
+      this.camera.position.x += Math.sin(this.elapsed * 61) * this.cameraShake * 0.12;
+      this.camera.position.y += Math.cos(this.elapsed * 57) * this.cameraShake * 0.1;
+    }
 
     _euler.set(
-      THREE.MathUtils.clamp(this.playerPitch + this.recoilKickPitch, -1.35, 1.35),
-      this.playerYaw + this.recoilKickYaw,
+      THREE.MathUtils.clamp(this.playerPitch + this.recoilKickPitch + shakePitch, -1.35, 1.35),
+      this.playerYaw + this.recoilKickYaw + shakeYaw,
       0,
       'YXZ',
     );
@@ -2801,12 +2963,218 @@ export class StrikeSixEngine {
     this.weaponRig.update(dt, this.elapsed, moveRatio, this.ads, sprinting, this.reloading, reloadProgress);
   }
 
+  private resolveAimTargetPoint(
+    kind: 'npc' | 'remote',
+    id: string,
+    out: THREE.Vector3,
+  ): boolean {
+    const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+    if (kind === 'npc') {
+      const npc = this.npcById.get(id);
+      if (!npc || !npc.alive) return false;
+      const isEnemy = this.onlineRoomCode ? npc.team !== myTeam : npc.squadId !== 0;
+      if (!isEnemy) return false;
+      out.set(npc.pos.x, npc.pos.y + (npc.crouching ? 0.92 : 1.24), npc.pos.z);
+      return true;
+    }
+    const rp = this.remotePlayers.get(id);
+    if (!rp || !rp.alive || rp.team === myTeam) return false;
+    out.set(rp.pos.x, rp.pos.y + (rp.crouching ? 0.92 : 1.24), rp.pos.z);
+    return true;
+  }
+
+  private updateAimLock(dt: number, eyeX: number, eyeY: number, eyeZ: number) {
+    this.manualAimImpulse = THREE.MathUtils.damp(this.manualAimImpulse, 0, 11, dt);
+
+    if (this.reloading) {
+      this.lockedTarget = null;
+      this.aimLocked = false;
+      return;
+    }
+
+    const cp = Math.cos(this.playerPitch);
+    const fwdX = -Math.sin(this.playerYaw) * cp;
+    const fwdY = Math.sin(this.playerPitch);
+    const fwdZ = -Math.cos(this.playerYaw) * cp;
+
+    const acquireCos = Math.cos(THREE.MathUtils.degToRad(this.ads ? 5.2 : 4.2));
+    const breakCos = Math.cos(THREE.MathUtils.degToRad(this.ads ? 7.6 : 6.4));
+    const maxLockDist = 86;
+
+    // Maintain existing lock unless target broke LOS, player flicked hard, or target wiggled out of cone
+    if (this.lockedTarget) {
+      const tgt = this.lockedTarget;
+      const ok = this.resolveAimTargetPoint(tgt.kind, tgt.id, _v1);
+      if (!ok || this.manualAimImpulse > 0.24) {
+        this.lockedTarget = null;
+      } else {
+        const dx = _v1.x - eyeX;
+        const dy = _v1.y - eyeY;
+        const dz = _v1.z - eyeZ;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 0.8 || dist > maxLockDist || !this.hasLineOfSight(eyeX, eyeY, eyeZ, _v1.x, _v1.y, _v1.z)) {
+          this.lockedTarget = null;
+        } else {
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const uz = dz / dist;
+          const dot = fwdX * ux + fwdY * uy + fwdZ * uz;
+          if (dot < breakCos) {
+            this.lockedTarget = null;
+          } else {
+            // Compute target lateral velocity perpendicular to sightline so vigorous side-wiggling resists lock!
+            const vx = (_v1.x - tgt.prevX) / Math.max(0.005, dt);
+            const vz = (_v1.z - tgt.prevZ) / Math.max(0.005, dt);
+            const rightX = Math.cos(this.playerYaw);
+            const rightZ = -Math.sin(this.playerYaw);
+            const latVel = vx * rightX + vz * rightZ;
+            const latAccel = Math.abs(latVel - tgt.prevLatVel);
+            tgt.prevX = _v1.x;
+            tgt.prevZ = _v1.z;
+            tgt.prevLatVel = latVel;
+
+            const wiggleDrag = Math.abs(latVel) > 2.4 || latAccel > 3.5 ? 0.36 : 1.0;
+            const desiredYaw = Math.atan2(-ux, -uz);
+            const desiredPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(uy, -0.95, 0.95)), -1.32, 1.32);
+
+            const dyaw = Math.atan2(Math.sin(desiredYaw - this.playerYaw), Math.cos(desiredYaw - this.playerYaw));
+            const dpitch = desiredPitch - this.playerPitch;
+
+            const trackSpeed = (this.ads ? 5.6 : 4.2) * wiggleDrag;
+            const maxStep = (this.ads ? 1.85 : 1.35) * wiggleDrag * dt;
+            const stepYaw = THREE.MathUtils.clamp(dyaw * Math.min(1, dt * trackSpeed), -maxStep, maxStep);
+            const stepPitch = THREE.MathUtils.clamp(dpitch * Math.min(1, dt * trackSpeed), -maxStep, maxStep);
+
+            this.playerYaw += stepYaw;
+            this.playerPitch = THREE.MathUtils.clamp(this.playerPitch + stepPitch, -1.32, 1.32);
+            this.aimLocked = true;
+            return;
+          }
+        }
+      }
+    }
+
+    // Acquire closest visible enemy near center red dot
+    this.aimLocked = false;
+    if (this.manualAimImpulse > 0.24) return;
+
+    const myTeam: Team = this.onlineRoomCode ? this.onlineTeam : 'alpha';
+    let bestKind: 'npc' | 'remote' = 'npc';
+    let bestId = '';
+    let bestDot = acquireCos;
+    let bestX = 0;
+    let bestZ = 0;
+
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      if (!npc.alive) continue;
+      const isEnemy = this.onlineRoomCode ? npc.team !== myTeam : npc.squadId !== 0;
+      if (!isEnemy) continue;
+      const ty = npc.pos.y + (npc.crouching ? 0.92 : 1.24);
+      const dx = npc.pos.x - eyeX;
+      const dy = ty - eyeY;
+      const dz = npc.pos.z - eyeZ;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 1.0 || dist > maxLockDist) continue;
+      const dot = (fwdX * dx + fwdY * dy + fwdZ * dz) / dist;
+      if (dot > bestDot && this.hasLineOfSight(eyeX, eyeY, eyeZ, npc.pos.x, ty, npc.pos.z)) {
+        bestDot = dot;
+        bestKind = 'npc';
+        bestId = npc.id;
+        bestX = npc.pos.x;
+        bestZ = npc.pos.z;
+      }
+    }
+
+    for (const rp of this.remotePlayers.values()) {
+      if (!rp.alive || rp.team === myTeam) continue;
+      const ty = rp.pos.y + (rp.crouching ? 0.92 : 1.24);
+      const dx = rp.pos.x - eyeX;
+      const dy = ty - eyeY;
+      const dz = rp.pos.z - eyeZ;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 1.0 || dist > maxLockDist) continue;
+      const dot = (fwdX * dx + fwdY * dy + fwdZ * dz) / dist;
+      if (dot > bestDot && this.hasLineOfSight(eyeX, eyeY, eyeZ, rp.pos.x, ty, rp.pos.z)) {
+        bestDot = dot;
+        bestKind = 'remote';
+        bestId = rp.userId;
+        bestX = rp.pos.x;
+        bestZ = rp.pos.z;
+      }
+    }
+
+    if (bestId) {
+      this.lockedTarget = {
+        kind: bestKind,
+        id: bestId,
+        prevX: bestX,
+        prevZ: bestZ,
+        prevLatVel: 0,
+      };
+      this.aimLocked = true;
+    }
+  }
+
+  private spawnExplosion(pos: THREE.Vector3) {
+    let slot = this.explosions.find((e) => !e.active);
+    if (!slot) {
+      slot = this.explosions.reduce((oldest, curr) => (curr.age > oldest.age ? curr : oldest), this.explosions[0]);
+    }
+    if (!slot) return;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.group.position.set(pos.x, 0, pos.z);
+    slot.group.visible = true;
+
+    const baseHeight = Math.max(0.15, pos.y);
+    slot.flashLight.position.set(0, baseHeight + 0.65, 0);
+    slot.flashLight.intensity = 22;
+
+    slot.innerCore.position.set(0, baseHeight + 0.25, 0);
+    slot.innerCore.scale.setScalar(0.35);
+    slot.innerCoreMat.opacity = 1;
+
+    slot.fireball.position.set(0, baseHeight + 0.35, 0);
+    slot.fireball.scale.setScalar(0.45);
+    slot.fireballMat.color.setHex(0xffa733);
+    slot.fireballMat.opacity = 0.95;
+
+    slot.shockwave.position.set(0, 0.09, 0);
+    slot.shockwave.scale.setScalar(0.4);
+    slot.shockwaveMat.opacity = 0.92;
+
+    for (let i = 0; i < slot.smokePuffs.length; i++) {
+      const sp = slot.smokePuffs[i];
+      sp.mesh.position.set(sp.dirX * 0.25, baseHeight + 0.2, sp.dirZ * 0.25);
+      sp.mesh.scale.setScalar(0.35);
+      sp.mat.opacity = 0;
+    }
+
+    for (let i = 0; i < slot.sparks.length; i++) {
+      const sk = slot.sparks[i];
+      const ang = (i / slot.sparks.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 8.5 + Math.random() * 9.5;
+      sk.mesh.position.set(0, baseHeight + 0.35, 0);
+      sk.vel.set(Math.cos(ang) * spd, 4.5 + Math.random() * 8.5, Math.sin(ang) * spd);
+      sk.mat.opacity = 1;
+      sk.mesh.visible = true;
+    }
+  }
+
   private detonateGrenade(pos: THREE.Vector3) {
     const distToPlayer = pos.distanceTo(this.playerPos);
     this.audio.playExplosion(distToPlayer);
-    this.spawnBurst(pos, 0xf97316, 18, 9.5);
-    this.spawnBurst(pos, 0xfacc15, 14, 7.2);
-    this.spawnBurst(pos, 0x374151, 16, 4.8);
+    this.spawnExplosion(pos);
+    this.spawnBurst(pos, 0xf97316, 16, 9.2);
+    this.spawnBurst(pos, 0xfef08a, 10, 7.6);
+    this.spawnBurst(pos, 0x262626, 14, 4.5);
+
+    const proximity = Math.max(0, 1 - distToPlayer / 26);
+    if (proximity > 0.02) {
+      this.cameraShake = Math.max(this.cameraShake, proximity * 0.26);
+    }
 
     const blastRadius = 8.5;
     let anyHit = false;
@@ -2880,6 +3248,16 @@ export class StrikeSixEngine {
       g.group.rotation.x += dt * 7;
       g.group.rotation.z += dt * 5;
 
+      // Rapid fuse-warning LED blink + thin smoke trail
+      const blinkRate = g.fuse < 0.55 ? 28 : 13;
+      const blinkOn = Math.sin((1.55 - g.fuse) * blinkRate) > 0;
+      g.ledMesh.scale.setScalar(blinkOn ? 1.35 : 0.45);
+      g.smokeAccum += dt;
+      if (g.smokeAccum >= 0.045) {
+        g.smokeAccum = 0;
+        this.spawnBurst(g.group.position, 0xc7bfb2, 1, 0.85);
+      }
+
       if (g.group.position.y < 0.11) {
         g.group.position.y = 0.11;
         g.vel.y = Math.abs(g.vel.y) * 0.35;
@@ -2934,6 +3312,83 @@ export class StrikeSixEngine {
           p.vel.y *= -0.25;
         }
         p.mat.opacity = (p.life / p.maxLife) * 0.9;
+      }
+    }
+
+    for (let i = 0; i < this.explosions.length; i++) {
+      const ex = this.explosions[i];
+      if (!ex.active) continue;
+      ex.age += dt;
+      if (ex.age >= ex.duration) {
+        ex.active = false;
+        ex.group.visible = false;
+        ex.flashLight.intensity = 0;
+        continue;
+      }
+
+      const age = ex.age;
+      // Stage 1: blinding flash core & PointLight decay
+      const lightFrac = Math.max(0, 1 - age / 0.28);
+      ex.flashLight.intensity = 22 * lightFrac * lightFrac;
+
+      const coreFrac = Math.max(0, 1 - age / 0.19);
+      ex.innerCore.scale.setScalar(0.4 + Math.min(1, age / 0.12) * 2.1);
+      ex.innerCoreMat.opacity = coreFrac;
+
+      // Stage 2: fiery expanding plasma fireball
+      const fireT = Math.min(1, age / 0.44);
+      const fireEase = 1 - Math.pow(1 - fireT, 3);
+      ex.fireball.scale.set(0.5 + fireEase * 3.5, 0.5 + fireEase * 3.2, 0.5 + fireEase * 3.5);
+      ex.fireball.position.y = 0.45 + fireEase * 1.4;
+      ex.fireballMat.opacity = Math.max(0, (1 - fireT) * 0.95);
+      if (fireT > 0.45) {
+        ex.fireballMat.color.setHex(0xd9480f);
+      }
+
+      // Stage 3: ground shockwave blast ring
+      const ringT = Math.min(1, age / 0.46);
+      const ringScale = 0.6 + (1 - Math.pow(1 - ringT, 2)) * 8.4;
+      ex.shockwave.scale.setScalar(ringScale);
+      ex.shockwaveMat.opacity = Math.max(0, (1 - ringT) * 0.88);
+
+      // Stage 4: rising billowing dark smoke plumes
+      for (let s = 0; s < ex.smokePuffs.length; s++) {
+        const sp = ex.smokePuffs[s];
+        const sAge = Math.max(0, age - sp.delay);
+        const sT = Math.min(1, sAge / (ex.duration - sp.delay));
+        const sEase = 1 - Math.pow(1 - sT, 2);
+        sp.mesh.position.set(
+          sp.dirX * (0.4 + sEase * 2.6),
+          0.35 + sEase * sp.rise,
+          sp.dirZ * (0.4 + sEase * 2.6),
+        );
+        sp.mesh.scale.setScalar(sp.baseScale * (0.45 + sEase * 2.25));
+        const fadeIn = Math.min(1, sAge / 0.14);
+        const fadeOut = Math.max(0, 1 - Math.max(0, sT - 0.22) / 0.78);
+        sp.mat.opacity = fadeIn * fadeOut * 0.68;
+      }
+
+      // Stage 5: glowing shrapnel streaks aligned along velocity
+      const sparkFade = Math.max(0, 1 - age / 0.68);
+      for (let k = 0; k < ex.sparks.length; k++) {
+        const sk = ex.sparks[k];
+        if (sparkFade <= 0) {
+          sk.mesh.visible = false;
+          continue;
+        }
+        sk.vel.y -= 18.5 * dt;
+        sk.mesh.position.addScaledVector(sk.vel, dt);
+        if (sk.mesh.position.y < 0.05) {
+          sk.mesh.position.y = 0.05;
+          sk.vel.y *= -0.35;
+          sk.vel.x *= 0.7;
+          sk.vel.z *= 0.7;
+        }
+        if (sk.vel.lengthSq() > 0.1) {
+          _v1.copy(sk.mesh.position).add(sk.vel);
+          sk.mesh.lookAt(_v1);
+        }
+        sk.mat.opacity = sparkFade;
       }
     }
   }
@@ -3174,6 +3629,7 @@ export class StrikeSixEngine {
       reloading: this.reloading,
       reloadProgress: this.reloading ? 1 - this.reloadTimer / spec.reloadTime : 0,
       ads: this.ads,
+      aimLocked: this.aimLocked,
       sprinting:
         (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
         this.keys.has('KeyW') &&
@@ -3419,9 +3875,21 @@ export class StrikeSixEngine {
     this.particleGeo.dispose();
     this.grenadeBodyGeo.dispose();
     this.grenadeCapGeo.dispose();
+    this.grenadeLedGeo.dispose();
     this.grenadeMat.dispose();
+    this.grenadeLedMat.dispose();
+    this.expSphereGeo.dispose();
+    this.expRingGeo.dispose();
+    this.expSparkGeo.dispose();
     this.tracers.forEach((t) => t.mat.dispose());
     this.particles.forEach((p) => p.mat.dispose());
+    this.explosions.forEach((ex) => {
+      ex.innerCoreMat.dispose();
+      ex.fireballMat.dispose();
+      ex.shockwaveMat.dispose();
+      ex.smokePuffs.forEach((s) => s.mat.dispose());
+      ex.sparks.forEach((k) => k.mat.dispose());
+    });
     this.renderer.dispose();
     if (canvas.parentElement === this.mountEl) {
       this.mountEl.removeChild(canvas);
