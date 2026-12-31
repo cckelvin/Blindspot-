@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import {
-  extractTokenFromHeaders,
   isTrustedMutationRequest,
+  resolveSessionFromHeaders,
   validateTeamName,
-  verifySessionToken,
 } from '../server/auth.ts';
 import {
   deleteOnlineRoom,
@@ -47,11 +46,12 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     return;
   }
 
-  const session = verifySessionToken(extractTokenFromHeaders(req.headers));
-  if (!session) {
+  const resolved = await resolveSessionFromHeaders(req.headers);
+  if (!resolved) {
     sendJson(res, 401, { error: 'Authentication required' });
     return;
   }
+  const session = resolved.session;
 
   if (req.method === 'POST') {
     const body = await readJsonBody(req);

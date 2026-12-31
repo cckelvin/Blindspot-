@@ -87,6 +87,7 @@ export type PeerLinkState = 'p2p' | 'connecting' | 'relay';
 export type ServerEvent =
   | { type: 'auth:ok'; userId: string; username: string; rooms: PublicRoomSummary[] }
   | { type: 'auth:error'; message: string }
+  | { type: 'auth:expired' }
   | { type: 'error'; message: string }
   | { type: 'room:list'; rooms: PublicRoomSummary[] }
   | { type: 'rooms:updated'; rooms: PublicRoomSummary[] }
@@ -337,7 +338,7 @@ export class StrikeSixNetClient {
   }
 
   public isConnected(): boolean {
-    return Boolean(this.token);
+    return Boolean(this.token || this.selfUserId);
   }
 
   public getPeerStates(): Record<string, PeerLinkState> {
@@ -348,13 +349,13 @@ export class StrikeSixNetClient {
     return out;
   }
 
-  public connect(token: string, selfUserId?: string): void {
+  public connect(token: string | null, selfUserId?: string): void {
     this.token = token;
     if (selfUserId) this.selfUserId = selfUserId;
   }
 
   public disconnect(): void {
-    if (this.currentRoom && this.token) {
+    if (this.currentRoom && this.isConnected()) {
       const code = this.currentRoom.code;
       void this.postRtc({ op: 'room:leave', code }).catch(() => {});
     }
@@ -382,21 +383,41 @@ export class StrikeSixNetClient {
     }
   }
 
-  private async postRtc<T extends Record<string, unknown>>(payload: Record<string, unknown>): Promise<T> {
-    if (!this.token) {
+  private async postRtc<T extends Record<string, unknown>>(
+    payload: Record<string, unknown>,
+    retried = false,
+  ): Promise<T> {
+    if (!this.token && !this.selfUserId) {
       throw new Error('Sign in before playing online.');
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'strike6',
+    };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
     }
     const res = await fetch('/api/rtc', {
       method: 'POST',
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'strike6',
-        Authorization: `Bearer ${this.token}`,
-      },
+      headers,
       body: JSON.stringify(payload),
       cache: 'no-store',
     });
+    if (res.status === 401 && !retried) {
+      try {
+        const me = await apiGetMe(this.token);
+        if (me.token) {
+          this.token = me.token;
+          this.selfUserId = me.user.user_id;
+          return this.postRtc<T>(payload, true);
+        }
+      } catch {
+        this.token = null;
+        this.selfUserId = null;
+        this.emit({ type: 'auth:expired' });
+      }
+    }
     const data = await safeParseJson<T & { error?: string }>(res);
     if (!data) {
       throw new Error('Online server returned an invalid response.');
@@ -436,7 +457,7 @@ export class StrikeSixNetClient {
     if (type === 'room:leave') {
       const code = this.currentRoom?.code;
       this.resetRoomSession(true);
-      if (code && this.token) {
+      if (code && this.isConnected()) {
         void this.postRtc({ op: 'room:leave', code }).catch(() => {});
       }
       return;
@@ -444,7 +465,7 @@ export class StrikeSixNetClient {
 
     const room = this.currentRoom;
     if (!room) {
-      if (!this.token) {
+      if (!this.isConnected()) {
         this.emit({ type: 'error', message: 'Please sign in first.' });
       }
       return;
@@ -790,7 +811,7 @@ export class StrikeSixNetClient {
 
   private schedulePoll(delayMs: number): void {
     if (this.pollTimer !== null) window.clearTimeout(this.pollTimer);
-    if (!this.token || !this.currentRoom) return;
+    if (!this.isConnected() || !this.currentRoom) return;
     this.pollTimer = window.setTimeout(() => void this.runPollCycle(), delayMs);
   }
 
@@ -809,7 +830,7 @@ export class StrikeSixNetClient {
   }
 
   private async runPollCycle(): Promise<void> {
-    if (!this.token || !this.currentRoom) return;
+    if (!this.isConnected() || !this.currentRoom) return;
     if (this.pollInFlight) {
       this.schedulePoll(this.computeNextPollDelay());
       return;
@@ -854,7 +875,7 @@ export class StrikeSixNetClient {
       // transient network hiccup; retry on next poll
     } finally {
       this.pollInFlight = false;
-      if (this.currentRoom && this.token) {
+      if (this.currentRoom && this.isConnected()) {
         this.schedulePoll(this.computeNextPollDelay());
       }
     }
@@ -1105,7 +1126,7 @@ export class StrikeSixNetClient {
     kind: 'offer' | 'answer' | 'ice' | 'relay',
     payload: Record<string, unknown>,
   ): Promise<void> {
-    if (!this.currentRoom || !this.token) return;
+    if (!this.currentRoom || !this.isConnected()) return;
     try {
       await this.postRtc({
         op: 'rtc:signal',

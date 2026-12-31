@@ -1,4 +1,7 @@
-import { createSessionToken, extractTokenFromHeaders, verifySessionToken } from '../../server/auth.ts';
+import {
+  buildSessionCookieHeader,
+  resolveSessionFromHeaders,
+} from '../../server/auth.ts';
 import {
   ensureDatabaseSchema,
   getTursoClient,
@@ -13,17 +16,17 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     return;
   }
 
-  const token = extractTokenFromHeaders(req.headers);
-  const session = verifySessionToken(token);
-  if (!session) {
-    sendJson(res, 401, { error: 'Authentication required' });
-    return;
-  }
-
   if (!isTursoConfigured()) {
     sendJson(res, 503, { error: 'Turso database not configured.' });
     return;
   }
+
+  const resolved = await resolveSessionFromHeaders(req.headers, { bypassCache: true, refreshExpiry: true });
+  if (!resolved) {
+    sendJson(res, 401, { error: 'Authentication required' });
+    return;
+  }
+  const { session, token } = resolved;
 
   const ready = await ensureDatabaseSchema();
   const db = getTursoClient();
@@ -75,8 +78,9 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       };
     });
 
-    const freshToken = createSessionToken(user.user_id, user.username);
-    sendJson(res, 200, { token: freshToken, user, recentMatches });
+    // Slide the persistent device cookie forward on every session check
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
+    sendJson(res, 200, { token, user, recentMatches });
   } catch (err) {
     console.error('[api/auth/me] error:', err instanceof Error ? err.message : 'unknown');
     sendJson(res, 500, { error: 'Failed to load profile.' });

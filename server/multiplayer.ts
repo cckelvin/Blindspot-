@@ -431,7 +431,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
       }
     }, 10_000);
 
-    ws.on('message', (data) => {
+    ws.on('message', async (data) => {
       let msg: Record<string, unknown>;
       try {
         const text = typeof data === 'string' ? data : data.toString('utf8');
@@ -447,7 +447,7 @@ export function attachMultiplayerServer(server: HttpServer): WebSocketServer {
 
       // Authenticate first before accepting any lobby/gameplay message
       if (type === 'auth') {
-        const verified = verifySessionToken(typeof msg.token === 'string' ? msg.token : null);
+        const verified = await verifySessionToken(typeof msg.token === 'string' ? msg.token : null);
         if (!verified) {
           sendJson(ws, { type: 'auth:error', message: 'Invalid or expired session token.' });
           return;

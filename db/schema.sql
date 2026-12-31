@@ -138,3 +138,19 @@ CREATE INDEX IF NOT EXISTS idx_rtc_signals_target
 CREATE INDEX IF NOT EXISTS idx_rtc_signals_created
   ON rtc_signals (created_at);
 
+-- 7. Persistent device login sessions shared across serverless instances
+CREATE TABLE IF NOT EXISTS user_sessions (
+  session_id   TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  expires_at   INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user
+  ON user_sessions (user_id);
+
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires
+  ON user_sessions (expires_at);

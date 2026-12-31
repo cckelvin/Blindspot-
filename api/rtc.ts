@@ -1,4 +1,4 @@
-import { extractTokenFromHeaders, isTrustedMutationRequest, verifySessionToken } from '../server/auth.ts';
+import { isTrustedMutationRequest, resolveSessionFromHeaders } from '../server/auth.ts';
 import { isTursoConfigured } from '../server/db.ts';
 import {
   configRtcRoom,
@@ -36,11 +36,12 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     return;
   }
 
-  const session = verifySessionToken(extractTokenFromHeaders(req.headers));
-  if (!session) {
+  const resolved = await resolveSessionFromHeaders(req.headers);
+  if (!resolved) {
     sendJson(res, 401, { error: 'Authentication required' });
     return;
   }
+  const session = resolved.session;
 
   try {
     if (req.method === 'GET') {

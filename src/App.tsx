@@ -78,6 +78,10 @@ export default function App() {
     const unsub = client.onEvent((ev) => {
       if (ev.type === 'auth:ok') {
         setPublicRooms(ev.rooms);
+      } else if (ev.type === 'auth:expired') {
+        setAuthToken(null);
+        setAuthUser(null);
+        setActiveRoom(null);
       } else if (ev.type === 'room:list' || ev.type === 'rooms:updated') {
         setPublicRooms(ev.rooms);
       } else if (
@@ -105,10 +109,8 @@ export default function App() {
     void apiGetMe()
       .then((res) => {
         setAuthUser(res.user);
-        if (res.token) {
-          setAuthToken(res.token);
-          client.connect(res.token, res.user.user_id);
-        }
+        setAuthToken(res.token ?? null);
+        client.connect(res.token ?? null, res.user.user_id);
       })
       .catch(() => {
         // not signed in yet

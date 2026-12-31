@@ -83,17 +83,17 @@ export function OnlineModal({
     setPeerStates(netClient.getPeerStates());
     void apiHealth()
       .then((h) => setTursoReady(h.tursoConfigured))
-      .catch(() => setTursoReady(false));
+      .catch(() => {});
   }, [open, defaultMapId, defaultMode, netClient]);
 
   useEffect(() => {
-    if (!open || !token || tab !== 'account') return;
+    if (!open || !user || tab !== 'account') return;
     void apiGetMe(token)
       .then((res) => setRecentMatches(res.recentMatches))
       .catch(() => {
         // leave empty on transient error
       });
-  }, [open, token, tab]);
+  }, [open, user, token, tab]);
 
   useEffect(() => {
     if (!open || tab !== 'leaderboard') return;
@@ -132,6 +132,10 @@ export function OnlineModal({
     return netClient.onEvent((ev) => {
       if (ev.type === 'error' || ev.type === 'auth:error') {
         setLobbyError(ev.message);
+        setRoomBusy(false);
+      } else if (ev.type === 'auth:expired') {
+        setTab('account');
+        setAuthError('Session expired. Sign in again to keep playing online.');
         setRoomBusy(false);
       } else if (ev.type === 'rtc:peers') {
         setPeerStates(ev.peerStates);

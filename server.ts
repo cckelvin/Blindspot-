@@ -9,10 +9,11 @@ import {
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
   checkAuthRateLimit,
-  createSessionToken,
+  createPersistentSession,
   hashPassword,
   isTrustedMutationRequest,
   requireAuth,
+  revokeSessionFromHeaders,
   validateEmailOptional,
   validatePassword,
   validateUsername,
@@ -72,11 +73,12 @@ async function bootstrap() {
     void rtcHandler(req, res);
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     if (!isTrustedMutationRequest(req)) {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
+    await revokeSessionFromHeaders(req.headers);
     res.setHeader('Set-Cookie', buildClearSessionCookieHeader(req));
     res.json({ ok: true });
   });
@@ -160,7 +162,7 @@ async function bootstrap() {
       });
 
       const user = toPublicProfile(created.rows[0] as unknown as Record<string, unknown>);
-      const token = createSessionToken(user.user_id, user.username);
+      const token = await createPersistentSession(user.user_id, user.username);
       res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
       res.status(201).json({ token, user });
     } catch (err) {
@@ -226,7 +228,7 @@ async function bootstrap() {
       });
 
       const user = toPublicProfile(row);
-      const token = createSessionToken(user.user_id, user.username);
+      const token = await createPersistentSession(user.user_id, user.username);
       res.setHeader('Set-Cookie', buildSessionCookieHeader(token, req));
       res.json({ token, user });
     } catch (err) {
@@ -291,8 +293,11 @@ async function bootstrap() {
         };
       });
 
-      const freshToken = createSessionToken(user.user_id, user.username);
-      res.json({ token: freshToken, user, recentMatches });
+      const activeToken = req.authToken ?? '';
+      if (activeToken) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(activeToken, req));
+      }
+      res.json({ token: activeToken, user, recentMatches });
     } catch (err) {
       console.error('[auth/me] error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({ error: 'Failed to load profile.' });
