@@ -2702,8 +2702,8 @@ export class StrikeSixEngine {
       }
     }
 
-    // Automatic fire when holding left click or touch Fire button
-    if ((this.firingHeld || this.touchFiring) && WEAPONS[this.weaponId].automatic) {
+    // Continuous fire while holding mouse left click (auto) or mobile touch Shoot button
+    if (this.touchFiring || (this.firingHeld && WEAPONS[this.weaponId].automatic)) {
       this.tryPlayerShoot();
     }
 

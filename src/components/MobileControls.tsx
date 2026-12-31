@@ -37,6 +37,7 @@ export function MobileControls({
   const lastLookPos = useRef({ x: 0, y: 0 });
 
   const shootPointerId = useRef<number | null>(null);
+  const lastShootPos = useRef({ x: 0, y: 0 });
 
   const onStickDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (stickPointerId.current !== null) return;
@@ -128,8 +129,22 @@ export function MobileControls({
     if (shootPointerId.current !== null) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     shootPointerId.current = e.pointerId;
+    lastShootPos.current = { x: e.clientX, y: e.clientY };
     setShooting(true);
     engine?.setTouchFiring(true);
+  };
+
+  const onShootMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (shootPointerId.current !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dx = e.clientX - lastShootPos.current.x;
+    const dy = e.clientY - lastShootPos.current.y;
+    lastShootPos.current = { x: e.clientX, y: e.clientY };
+    // Let dragging while holding shoot smoothly rotate aim if no second finger is driving the right look zone
+    if (lookPointerId.current === null && (dx !== 0 || dy !== 0)) {
+      engine?.addTouchAimDelta(dx, dy);
+    }
   };
 
   const onShootUp = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -145,17 +160,18 @@ export function MobileControls({
 
   return (
     <div className="pointer-events-none absolute inset-0 select-none">
-      {/* Right-side invisible touch-look drag area behind HUD controls */}
+      {/* Full right-half touch-look zone supporting simultaneous multi-touch aim while holding shoot */}
       <div
-        className="pointer-events-auto absolute top-16 right-0 bottom-14 left-[36%] z-0 touch-none"
+        className="pointer-events-auto absolute top-14 right-0 bottom-12 left-[28%] z-0 touch-none"
         onPointerDown={onLookDown}
         onPointerMove={onLookMove}
         onPointerUp={onLookUp}
         onPointerCancel={onLookUp}
+        onLostPointerCapture={onLookUp}
         aria-label="Touch aim area"
       />
 
-      {/* Bottom-Left: Bigger XY Toggle + Left Secondary Shoot + Enlarged Virtual XY Thumbstick + Crouch */}
+      {/* Bottom-Left: Bigger XY Toggle + Larger Left Shoot + Enlarged Virtual XY Thumbstick + Crouch */}
       <div
         className="pointer-events-auto absolute z-20 flex flex-col items-start gap-2"
         style={{
@@ -199,21 +215,23 @@ export function MobileControls({
 
         <div className="flex items-end gap-2">
           <div className="flex flex-col items-center gap-2">
-            {/* Left secondary fire trigger (screenshot layout) */}
+            {/* Left fire trigger — hold with left thumb and drag right screen to aim & shoot */}
             <button
               type="button"
               onPointerDown={onShootDown}
+              onPointerMove={onShootMove}
               onPointerUp={onShootUp}
               onPointerCancel={onShootUp}
+              onLostPointerCapture={onShootUp}
               onContextMenu={(e) => e.preventDefault()}
-              className={`w-11 h-11 rounded-full border-2 flex items-center justify-center touch-none select-none cursor-pointer transition-transform ${
+              className={`w-14 h-14 rounded-full border-2 flex items-center justify-center touch-none select-none cursor-pointer transition-transform ${
                 shooting
                   ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
-                  : 'bg-[#12110e]/80 border-white/30 text-[#f5f2eb]'
+                  : 'bg-[#b91c1c]/80 border-[#f87171]/80 text-[#fff5f5]'
               }`}
               aria-label="Left shoot button"
             >
-              <Crosshair className="w-5 h-5" />
+              <Crosshair className="w-6 h-6" />
             </button>
 
             <div
@@ -222,6 +240,7 @@ export function MobileControls({
               onPointerMove={onStickMove}
               onPointerUp={onStickUp}
               onPointerCancel={onStickUp}
+              onLostPointerCapture={onStickUp}
               aria-label={xyMode === 'move' ? 'XY movement joystick' : 'XY aim joystick'}
             >
               <div className="pointer-events-none absolute w-[78px] h-px bg-white/15" />
@@ -271,7 +290,7 @@ export function MobileControls({
         </div>
       </div>
 
-      {/* Bottom-Right: Grenade, Medkit, Jump, Reload, Aim & Primary Shoot Cluster */}
+      {/* Bottom-Right: Grenade, Medkit, Jump, Reload, Aim & Larger Primary Shoot Cluster */}
       <div
         className="pointer-events-auto absolute z-20 flex flex-col items-end gap-2"
         style={{
@@ -324,7 +343,7 @@ export function MobileControls({
           </button>
         </div>
 
-        {/* Combat Actions: Reload, Aim, Jump & Main Shoot */}
+        {/* Combat Actions: Reload, Aim, Jump & Larger Main Shoot */}
         <div className="flex items-end gap-2">
           <div className="flex flex-col items-end gap-1.5">
             <div className="flex items-center gap-1.5">
@@ -372,18 +391,20 @@ export function MobileControls({
           <button
             type="button"
             onPointerDown={onShootDown}
+            onPointerMove={onShootMove}
             onPointerUp={onShootUp}
             onPointerCancel={onShootUp}
+            onLostPointerCapture={onShootUp}
             onContextMenu={(e) => e.preventDefault()}
-            className={`w-[68px] h-[68px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
+            className={`w-[82px] h-[82px] rounded-full border-2 flex flex-col items-center justify-center gap-0.5 touch-none select-none cursor-pointer transition-transform ${
               shooting
                 ? 'scale-95 bg-[#ef4444] border-[#fca5a5] text-white'
                 : 'bg-[#b91c1c]/88 border-[#f87171] text-[#fff5f5]'
             }`}
             aria-label="Shoot weapon"
           >
-            <Crosshair className="w-6 h-6" />
-            <span className="font-display text-[10px] font-bold tracking-wider uppercase leading-none">
+            <Crosshair className="w-7 h-7" />
+            <span className="font-display text-[11px] font-bold tracking-wider uppercase leading-none">
               Shoot
             </span>
           </button>
